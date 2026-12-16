@@ -10,7 +10,7 @@ typedef const WCHAR *LPCWSTR;
 #define FALSE 0
 #define FAIL(x) ((HRESULT)(x)<0)
 #define W(x) L##x
-#define VERSION W("1.0.3")
+#define VERSION W("1.0.4")
 #define REPO W("Adonias864/ZeusRecorder")
 #define MAXPATH 1024
 #define ARR(a) (sizeof(a)/sizeof((a)[0]))
@@ -106,6 +106,10 @@ API(BOOL,SetWindowTextW,HWND,LPCWSTR);
 API(BOOL,EnableWindow,HWND,BOOL);
 API(BOOL,DestroyWindow,HWND);
 API(BOOL,InvalidateRect,HWND,const RECT*,BOOL);
+API(HWND,SetCapture,HWND);
+API(BOOL,ReleaseCapture,void);
+API(BOOL,SetLayeredWindowAttributes,HWND,DWORD,BYTE,DWORD);
+API(int,FrameRect,HDC,const RECT*,HBRUSH);
 API(HDC,BeginPaint,HWND,PAINTSTRUCT*);
 API(BOOL,EndPaint,HWND,const PAINTSTRUCT*);
 API(int,FillRect,HDC,const RECT*,HBRUSH);
@@ -162,7 +166,7 @@ static int init_win(void){
  HMODULE u=LOAD(W("user32.dll")), g=LOAD(W("gdi32.dll")), c=LOAD(W("comdlg32.dll")), sh=LOAD(W("shell32.dll"));
  if(!u||!g||!c||!sh){missing_api="user32/gdi32/comdlg32/shell32";return 0;}
  IMPORT(k,GetModuleHandleW);IMPORT(k,GetProcessHeap);IMPORT(k,HeapAlloc);IMPORT(k,HeapFree);IMPORT(k,Sleep);IMPORT(k,QueryPerformanceCounter);IMPORT(k,QueryPerformanceFrequency);IMPORT(k,GetTickCount64);IMPORT(k,CreateThread);IMPORT(k,CloseHandle);IMPORT(k,WaitForSingleObject);IMPORT(k,GetCurrentProcessId);IMPORT(k,OpenProcess);IMPORT(k,GetModuleFileNameW);IMPORT(k,GetTempPathW);IMPORT(k,GetEnvironmentVariableW);IMPORT(k,CreateDirectoryW);IMPORT(k,CopyFileW);IMPORT(k,DeleteFileW);IMPORT(k,MoveFileExW);IMPORT(k,CreateProcessW);IMPORT(k,CreateFileW);IMPORT(k,WriteFile);IMPORT(k,ReadFile);IMPORT(k,GetFileAttributesW);IMPORT(k,GetLocalTime);IMPORT(k,GetCommandLineW);IMPORT(k,LocalFree);
- IMPORT(u,SetProcessDPIAware);IMPORT(u,RegisterClassExW);IMPORT(u,CreateWindowExW);IMPORT(u,DefWindowProcW);IMPORT(u,ShowWindow);IMPORT(u,UpdateWindow);IMPORT(u,GetMessageW);IMPORT(u,TranslateMessage);IMPORT(u,DispatchMessageW);IMPORT(u,PostQuitMessage);IMPORT(u,PostMessageW);IMPORT(u,SendMessageW);IMPORT(u,SetWindowTextW);IMPORT(u,EnableWindow);IMPORT(u,DestroyWindow);IMPORT(u,InvalidateRect);IMPORT(u,BeginPaint);IMPORT(u,EndPaint);IMPORT(u,FillRect);IMPORT(u,DrawTextW);IMPORT(u,MessageBoxW);IMPORT(u,LoadCursorW);IMPORT(u,LoadIconW);IMPORT(u,SetTimer);IMPORT(u,KillTimer);IMPORT(u,GetSystemMetrics);IMPORT(u,GetDC);IMPORT(u,ReleaseDC);IMPORT(u,GetCursorInfo);IMPORT(u,GetIconInfo);IMPORT(u,DrawIconEx);IMPORT(u,RegisterHotKey);IMPORT(u,UnregisterHotKey);
+ IMPORT(u,SetProcessDPIAware);IMPORT(u,RegisterClassExW);IMPORT(u,CreateWindowExW);IMPORT(u,DefWindowProcW);IMPORT(u,ShowWindow);IMPORT(u,UpdateWindow);IMPORT(u,GetMessageW);IMPORT(u,TranslateMessage);IMPORT(u,DispatchMessageW);IMPORT(u,PostQuitMessage);IMPORT(u,PostMessageW);IMPORT(u,SendMessageW);IMPORT(u,SetWindowTextW);IMPORT(u,EnableWindow);IMPORT(u,DestroyWindow);IMPORT(u,InvalidateRect);IMPORT(u,SetCapture);IMPORT(u,ReleaseCapture);IMPORT(u,SetLayeredWindowAttributes);IMPORT(u,FrameRect);IMPORT(u,BeginPaint);IMPORT(u,EndPaint);IMPORT(u,FillRect);IMPORT(u,DrawTextW);IMPORT(u,MessageBoxW);IMPORT(u,LoadCursorW);IMPORT(u,LoadIconW);IMPORT(u,SetTimer);IMPORT(u,KillTimer);IMPORT(u,GetSystemMetrics);IMPORT(u,GetDC);IMPORT(u,ReleaseDC);IMPORT(u,GetCursorInfo);IMPORT(u,GetIconInfo);IMPORT(u,DrawIconEx);IMPORT(u,RegisterHotKey);IMPORT(u,UnregisterHotKey);
  IMPORT(g,CreateCompatibleDC);IMPORT(g,DeleteDC);IMPORT(g,CreateDIBSection);IMPORT(g,SelectObject);IMPORT(g,DeleteObject);IMPORT(g,GetObjectW);IMPORT(g,BitBlt);IMPORT(g,StretchBlt);IMPORT(g,SetStretchBltMode);IMPORT(g,GdiFlush);IMPORT(g,CreateFontW);IMPORT(g,CreateSolidBrush);IMPORT(g,SetTextColor);IMPORT(g,SetBkColor);IMPORT(g,SetBkMode);
  IMPORT(c,GetSaveFileNameW); IMPORT(sh,ShellExecuteW);IMPORT(sh,CommandLineToArgvW);
  instance=GetModuleHandleW(NULL); heap=GetProcessHeap(); return 1;
@@ -250,9 +254,12 @@ static HRESULT sample_end(Encoder*e,void *s,void*b,DWORD stream,DWORD bytes,I64 
  HR(METHOD(s,36,HRESULT,I64)(s,timestamp));HR(METHOD(s,38,HRESULT,I64)(s,duration));HR(METHOD(e->writer,6,HRESULT,DWORD,void*)(e->writer,stream,s));
  end:release(b);release(s);return hr;
 }
-typedef struct{HDC screen,mem;HBITMAP bitmap;HGDIOBJ prior;BYTE*bits;int sw,sh,w,h;HICON lastCursor;int hx,hy,cw,ch;} Capture;
-static int capture_open(Capture*c,int w,int h){
- memset(c,0,sizeof(*c));c->sw=GetSystemMetrics(0);c->sh=GetSystemMetrics(1);c->w=w;c->h=h;
+typedef struct{int x,y,w,h,screen_w,screen_h;} Area;
+typedef struct{HDC screen,mem;HBITMAP bitmap;HGDIOBJ prior;BYTE*bits;int w,h;Area source;HICON lastCursor;int hx,hy,cw,ch;} Capture;
+static int screen_matches(Area a){return GetSystemMetrics(0)==a.screen_w&&GetSystemMetrics(1)==a.screen_h;}
+static int capture_open(Capture*c,int w,int h,Area source){
+ memset(c,0,sizeof(*c));c->source=source;c->w=w;c->h=h;
+ if(!screen_matches(source))return 0;
  c->screen=GetDC(NULL);if(!c->screen)return 0;c->mem=CreateCompatibleDC(c->screen);if(!c->mem)return 0;
  BMI b;memset(&b,0,sizeof(b));b.h.size=40;b.h.width=w;b.h.height=-h;b.h.planes=1;b.h.bitcount=32;
  c->bitmap=CreateDIBSection(c->mem,&b,0,(void**)&c->bits,NULL,0);if(!c->bitmap||!c->bits)return 0;c->prior=SelectObject(c->mem,c->bitmap);SetStretchBltMode(c->mem,3);return 1;
@@ -262,8 +269,14 @@ static int scale_cursor(int value,int target,int screen){
  I64 n=(I64)value*target;return n>=0?(int)((n+screen/2)/screen):-(int)((-n+screen/2)/screen);
 }
 static int capture_frame(Capture*c,int cursor){
- BOOL ok;if(GetSystemMetrics(0)!=c->sw||GetSystemMetrics(1)!=c->sh)return 0;if(c->sw==c->w&&c->sh==c->h){ok=BitBlt(c->mem,0,0,c->w,c->h,c->screen,0,0,0x40cc0020);if(!ok)ok=BitBlt(c->mem,0,0,c->w,c->h,c->screen,0,0,0xcc0020);}
- else{ok=StretchBlt(c->mem,0,0,c->w,c->h,c->screen,0,0,c->sw,c->sh,0x40cc0020);if(!ok)ok=StretchBlt(c->mem,0,0,c->w,c->h,c->screen,0,0,c->sw,c->sh,0xcc0020);}
+ Area a=c->source;BOOL ok;if(!screen_matches(a))return 0;
+ if(a.w==c->w&&a.h==c->h){
+ ok=BitBlt(c->mem,0,0,c->w,c->h,c->screen,a.x,a.y,0x40cc0020);
+ if(!ok)ok=BitBlt(c->mem,0,0,c->w,c->h,c->screen,a.x,a.y,0xcc0020);
+ }else{
+ ok=StretchBlt(c->mem,0,0,c->w,c->h,c->screen,a.x,a.y,a.w,a.h,0x40cc0020);
+ if(!ok)ok=StretchBlt(c->mem,0,0,c->w,c->h,c->screen,a.x,a.y,a.w,a.h,0xcc0020);
+ }
  if(!ok)return 0;
  if(cursor){CURSORINFO ci;ci.cbSize=sizeof(ci);if(GetCursorInfo(&ci)&&(ci.flags&1)&&ci.hCursor){
  if(ci.hCursor!=c->lastCursor){
@@ -275,10 +288,11 @@ static int capture_frame(Capture*c,int cursor){
  c->hx=(int)ii.xHotspot;c->hy=(int)ii.yHotspot;c->lastCursor=ci.hCursor;
  if(ii.hbmMask)DeleteObject(ii.hbmMask);if(ii.hbmColor)DeleteObject(ii.hbmColor);
  }}
- if(c->lastCursor==ci.hCursor){
- int cw=scale_cursor(c->cw,c->w,c->sw),ch=scale_cursor(c->ch,c->h,c->sh);
- int x=scale_cursor(ci.ptScreenPos.x,c->w,c->sw)-scale_cursor(c->hx,c->w,c->sw);
- int y=scale_cursor(ci.ptScreenPos.y,c->h,c->sh)-scale_cursor(c->hy,c->h,c->sh);
+ int px=ci.ptScreenPos.x-a.x,py=ci.ptScreenPos.y-a.y;
+ if(c->lastCursor==ci.hCursor&&px>=0&&py>=0&&px<a.w&&py<a.h){
+ int cw=scale_cursor(c->cw,c->w,a.w),ch=scale_cursor(c->ch,c->h,a.h);
+ int x=scale_cursor(px,c->w,a.w)-scale_cursor(c->hx,c->w,a.w);
+ int y=scale_cursor(py,c->h,a.h)-scale_cursor(c->hy,c->h,a.h);
  DrawIconEx(c->mem,x,y,ci.hCursor,cw>0?cw:1,ch>0?ch:1,0,NULL,3);
  }}}
  GdiFlush();return 1;
@@ -378,8 +392,10 @@ static HRESULT audio_write(Encoder*e,Mic*m,Mic*n,I64 frame,UINT frames){
 #define MSG_DONE (WM_APP+2)
 #define MSG_UPDATE (WM_APP+3)
 #define MSG_UPDATE_DONE (WM_APP+4)
-typedef struct{int w,h,fps,audio,hw,cursor,bps;WCHAR path[MAXPATH];} Settings;
+typedef struct{int w,h,fps,audio,hw,cursor,bps;Area source;WCHAR path[MAXPATH];} Settings;
 static Settings config;
+static Area selected_area;
+static HWND selectAreaBtn,fullScreenBtn,areaLabel,picker;
 static HWND mainwin,status,metrics,recBtn,stopBtn,updateBtn,openBtn,creditFooter,versionFooter;
 static HWND fpsSelect,resSelect,audioSelect,qualitySelect,hwCheck,cursorCheck,minCheck;
 static HFONT font,titleFont,subFont,metricFont;
@@ -397,7 +413,7 @@ static DWORD record_worker(void*unused){
  memset(&enc,0,sizeof(enc));memset(&cap,0,sizeof(cap));memset(&system,0,sizeof(system));memset(&mic,0,sizeof(mic));record_hr=0;errorText[0]=0;
  hr=CoInitializeEx(NULL,0);if(FAIL(hr)){signal_error(W("Falha ao iniciar COM"),hr);goto finish;}co=1;
  hr=MFStartup(0x00020070,0);if(FAIL(hr)){signal_error(W("Media Foundation indisponível (Windows N pode exigir o Media Feature Pack)"),hr);goto finish;}mf=1;
- if(!capture_open(&cap,config.w,config.h)){signal_error(W("Não foi possível capturar a tela"),(HRESULT)0x80004005);goto finish;}
+ if(!capture_open(&cap,config.w,config.h,config.source)){signal_error(W("Não foi possível capturar a tela"),(HRESULT)0x80004005);goto finish;}
  if(config.audio&1){hr=audio_open(&system,1);if(FAIL(hr)){signal_error(W("Não foi possível abrir o áudio de sistema. Verifique o dispositivo padrão de saída."),hr);goto finish;}}
  if(config.audio&2){hr=audio_open(&mic,0);if(FAIL(hr)){signal_error(W("Não foi possível abrir o microfone. Verifique permissões e o dispositivo padrão."),hr);goto finish;}}
  hr=enc_open(&enc,config.path,config.w,config.h,config.fps,config.bps,config.audio,config.hw);
@@ -562,6 +578,14 @@ static int updater_mode(void){
 #define WS_TABSTOP 0x10000U
 #define WM_CREATE 1
 #define WM_DESTROY 2
+#define WM_ACTIVATE 6
+#define WM_DISPLAYCHANGE 0x7e
+#define WM_KEYDOWN 0x100
+#define WM_MOUSEMOVE 0x200
+#define WM_LBUTTONDOWN 0x201
+#define WM_LBUTTONUP 0x202
+#define WM_RBUTTONDOWN 0x204
+#define WM_CAPTURECHANGED 0x215
 #define WM_PAINT 0xf
 #define WM_CLOSE 0x10
 #define WM_COMMAND 0x111
@@ -585,6 +609,8 @@ static int updater_mode(void){
 #define ID_HW 108
 #define ID_CURSOR 109
 #define ID_MIN 110
+#define ID_PICK_AREA 111
+#define ID_FULL_SCREEN 112
 #define RGB(r,g,b) ((DWORD)(r)|((DWORD)(g)<<8)|((DWORD)(b)<<16))
 static HWND control(LPCWSTR cls,LPCWSTR txt,DWORD style,int x,int y,int w,int h,int id,HFONT f){
  HWND a=CreateWindowExW(0,cls,txt,WS_CHILD|WS_VISIBLE|style,x,y,w,h,mainwin,(HMENU)(U64)id,instance,NULL);
@@ -601,11 +627,106 @@ static HWND check(int id,LPCWSTR s,int x,int y,int w,int set){
 static int choice(HWND c){LRESULT x=SendMessageW(c,CB_GETCURSEL,0,0);return x<0?0:(int)x;}
 static int checked(HWND c){return SendMessageW(c,BM_GETCHECK,0,0)==1;}
 static void controls_busy(int b){
- EnableWindow(fpsSelect,!b);EnableWindow(resSelect,!b);EnableWindow(audioSelect,!b);EnableWindow(qualitySelect,!b);
+ EnableWindow(fpsSelect,!b);EnableWindow(resSelect,!b&&!selected_area.w);EnableWindow(audioSelect,!b);EnableWindow(qualitySelect,!b);
  EnableWindow(hwCheck,!b);EnableWindow(cursorCheck,!b);EnableWindow(minCheck,!b);EnableWindow(recBtn,!b&&mediaInit&&!downloading);EnableWindow(stopBtn,b);
+ EnableWindow(selectAreaBtn,!b&&!downloading&&!picker);EnableWindow(fullScreenBtn,!b&&!downloading&&!picker&&selected_area.w);
  EnableWindow(updateBtn,!b&&!checking);EnableWindow(openBtn,!b&&lastFile[0]);
 }
 static void update_status(LPCWSTR t){SetWindowTextW(status,t);}
+static const WCHAR pickerClass[]=W("ZeusRecorderAreaPicker");
+static int pick_w,pick_h,pick_drag,pick_small;
+static POINT pick_anchor,pick_end;
+static int bound_pos(int value,int max){return value<0?0:value>max?max:value;}
+static Area area_from_drag(POINT a,POINT b,int sw,int sh){
+ int x=bound_pos(a.x<b.x?a.x:b.x,sw),y=bound_pos(a.y<b.y?a.y:b.y,sh);
+ int right=bound_pos(a.x>b.x?a.x:b.x,sw),bottom=bound_pos(a.y>b.y?a.y:b.y,sh);
+ int w=(right-x)&~1,h=(bottom-y)&~1;
+ return (Area){x,y,w,h,sw,sh};
+}
+static void area_dimensions(WCHAR*label,UINT cap,Area a){
+ num(label,a.w,1,cap);wcat(label,W(" × "),cap);num(label,a.h,1,cap);wcat(label,W(" px"),cap);
+}
+static void refresh_area(void){
+ WCHAR label[128]=W("Captura: tela principal inteira");
+ if(selected_area.w){wcopy(label,W("Área selecionada: "),ARR(label));area_dimensions(label,ARR(label),selected_area);}
+ SetWindowTextW(areaLabel,label);controls_busy(active);
+}
+static void close_picker(HWND hwnd){
+ if(hwnd!=picker)return;
+ picker=NULL;
+ if(pick_drag){pick_drag=0;ReleaseCapture();}
+ DestroyWindow(hwnd);ShowWindow(mainwin,5);
+ refresh_area();
+}
+static LRESULT area_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
+ POINT pt={(short)(lp&0xffff),(short)((lp>>16)&0xffff)};
+ switch(msg){
+ case WM_PAINT:{
+  PAINTSTRUCT ps;HDC dc=BeginPaint(hwnd,&ps);RECT all={0,0,pick_w,pick_h};
+  FillRect(dc,&all,headerBrush);
+  Area a=area_from_drag(pick_anchor,pick_end,pick_w,pick_h);
+  if(pick_drag&&a.w>1&&a.h>1){
+   RECT r={a.x,a.y,a.x+a.w,a.y+a.h};FillRect(dc,&r,baseBrush);
+   for(int i=0;i<3&&r.right-r.left>2&&r.bottom-r.top>2;i++){FrameRect(dc,&r,greenBrush);r.left++;r.top++;r.right--;r.bottom--;}
+  }
+  WCHAR note[160]=W("Arraste para selecionar • Esc para cancelar");
+  if(pick_small)wcopy(note,W("Selecione uma área de pelo menos 32 × 32 px. Esc cancela."),ARR(note));
+  if(pick_drag){wcopy(note,W("Área: "),ARR(note));area_dimensions(note,ARR(note),a);wcat(note,W("  •  Solte para confirmar"),ARR(note));}
+  RECT banner={10,10,pick_w<610?pick_w-10:600,46};
+  FillRect(dc,&banner,headerBrush);SetBkMode(dc,1);SetTextColor(dc,RGB(255,255,255));SelectObject(dc,font);
+  banner.left+=10;DrawTextW(dc,note,-1,&banner,0x24);EndPaint(hwnd,&ps);return 0;
+ }
+ case WM_LBUTTONDOWN:
+  pick_anchor=pick_end=pt;pick_small=0;pick_drag=1;SetCapture(hwnd);InvalidateRect(hwnd,NULL,FALSE);return 0;
+ case WM_MOUSEMOVE:
+  if(pick_drag){pick_end=pt;InvalidateRect(hwnd,NULL,FALSE);}return 0;
+ case WM_LBUTTONUP:
+  if(pick_drag){
+   Area a=area_from_drag(pick_anchor,pt,pick_w,pick_h);
+   pick_drag=0;ReleaseCapture();
+   if(a.w>=32&&a.h>=32){selected_area=a;close_picker(hwnd);}
+   else{pick_small=1;InvalidateRect(hwnd,NULL,FALSE);}
+  }return 0;
+ case WM_CAPTURECHANGED:
+  if(pick_drag){pick_drag=0;InvalidateRect(hwnd,NULL,FALSE);}return 0;
+ case WM_KEYDOWN:if(wp==27){close_picker(hwnd);return 0;}break;
+ case WM_ACTIVATE:
+  if((wp&0xffff)==0&&hwnd==picker)PostMessageW(hwnd,WM_CLOSE,0,0);
+  break;
+ case WM_DISPLAYCHANGE:case WM_RBUTTONDOWN:case WM_CLOSE:close_picker(hwnd);return 0;
+ }
+ return DefWindowProcW(hwnd,msg,wp,lp);
+}
+static int open_picker(void){
+ if(active||downloading||picker)return 0;
+ pick_w=GetSystemMetrics(0);pick_h=GetSystemMetrics(1);
+ if(pick_w<32||pick_h<32){update_status(W("A tela principal não está disponível."));return 0;}
+ pick_drag=pick_small=0;
+ /* A tinted, mouse-interactive layer: no temporary screenshots or video. */
+ picker=CreateWindowExW(0x00080088U,pickerClass,W("Selecionar área"),0x80000000U,0,0,pick_w,pick_h,NULL,NULL,instance,NULL);
+ if(!picker||!SetLayeredWindowAttributes(picker,0,155,2)){
+  if(picker)DestroyWindow(picker);picker=NULL;update_status(W("Não foi possível abrir a seleção da área."));return 0;
+ }
+ ShowWindow(mainwin,0);ShowWindow(picker,5);UpdateWindow(picker);
+ return 1;
+}
+static void full_screen(void){
+ if(active||downloading||picker)return;
+ memset(&selected_area,0,sizeof(selected_area));refresh_area();
+}
+static int picker_probe(void){
+ if(!open_picker())return 0;
+ HWND hwnd=picker;
+ // Use the window's real mouse handlers, with a reverse (bottom-right to top-left) drag.
+ SendMessageW(hwnd,WM_LBUTTONDOWN,1,(120U<<16)|175U);
+ SendMessageW(hwnd,WM_MOUSEMOVE,1,(20U<<16)|25U);
+ SendMessageW(hwnd,WM_LBUTTONUP,0,(20U<<16)|25U);
+ if(picker||selected_area.x!=25||selected_area.y!=20||selected_area.w!=150||selected_area.h!=100)return 0;
+ if(!open_picker())return 0;
+ SendMessageW(picker,WM_KEYDOWN,27,0);
+ if(picker||selected_area.w!=150)return 0;
+ full_screen();return !selected_area.w;
+}
 static void default_filename(WCHAR*d){
  SYSTEMTIME s;GetLocalTime(&s);wcopy(d,W("ZeusRecorder-"),MAXPATH);num(d,s.year,4,MAXPATH);num(d,s.month,2,MAXPATH);num(d,s.day,2,MAXPATH);wcat(d,W("-"),MAXPATH);num(d,s.hour,2,MAXPATH);num(d,s.minute,2,MAXPATH);num(d,s.second,2,MAXPATH);wcat(d,W(".mp4"),MAXPATH);
 }
@@ -615,16 +736,21 @@ static int select_output(void){
  return GetSaveFileNameW(&o);
 }
 static void start_record(void){
- if(active||downloading||!mediaInit)return;
+ if(active||downloading||picker||!mediaInit)return;
  int sw=GetSystemMetrics(0),sh=GetSystemMetrics(1);if(sw<2||sh<2){MessageBoxW(mainwin,W("Resolução de tela inválida."),W("ZeusRecorder"),0x30);return;}
+ if(selected_area.w&&!screen_matches(selected_area)){update_status(W("A resolução da tela mudou. Selecione a área novamente."));return;}
+ config.source=selected_area.w?selected_area:(Area){0,0,sw,sh,sw,sh};
  int targets[]={360,480,720,1080,0};int index=choice(resSelect);int target=targets[index>=0&&index<5?index:1];
- config.h=target&&target<sh?target:sh;config.h&=~1;config.w=((int)((I64)sw*config.h/sh))&~1;
- if(config.w>3840){config.w=3840;config.h=((int)((I64)sh*config.w/sw))&~1;}
+ if(selected_area.w){config.w=selected_area.w;config.h=selected_area.h;}
+ else{config.h=target&&target<sh?target:sh;config.h&=~1;config.w=((int)((I64)sw*config.h/sh))&~1;}
+ if(config.w>3840){config.w=3840;config.h=((int)((I64)config.source.h*config.w/config.source.w))&~1;}
+ if(selected_area.w&&config.h>2160){config.h=2160;config.w=((int)((I64)config.source.w*config.h/config.source.h))&~1;}
+ if(config.w<2||config.h<2){update_status(W("Selecione uma área maior para gravar."));return;}
  config.fps=choice(fpsSelect)==1?60:30;config.audio=choice(audioSelect);config.hw=checked(hwCheck);config.cursor=checked(cursorCheck);
  int q=choice(qualitySelect);I64 bps=(I64)config.w*config.h*config.fps*(q==0?6:q==1?11:18)/100;
  if(bps<400000)bps=400000;if(bps>24000000)bps=24000000;config.bps=(int)bps;
  if(!select_output())return;
- if(checked(minCheck))ShowWindow(mainwin,6);
+ if(selected_area.w||checked(minCheck))ShowWindow(mainwin,6);
  InterlockedExchange(&stop_request,0);InterlockedExchange(&active,1);controls_busy(1);update_status(W("Preparando gravação..."));SetWindowTextW(metrics,W("00:00  |  Iniciando"));
  HANDLE thread=CreateThread(NULL,0,record_worker,NULL,0,NULL);
  if(thread)CloseHandle(thread);else{InterlockedExchange(&active,0);controls_busy(0);update_status(W("Não foi possível criar a gravação."));}
@@ -662,18 +788,21 @@ static void init_controls(void){
  hwCheck=check(ID_HW,W("Preferir aceleração por hardware"),24,239,465,1);
  cursorCheck=check(ID_CURSOR,W("Incluir cursor do mouse"),24,269,240,1);
  minCheck=check(ID_MIN,W("Minimizar ao gravar"),266,269,230,1);
- status=control(W("STATIC"),W("Pronto para gravar"),0,24,322,472,43,0,font);
- metrics=control(W("STATIC"),W("00:00  |  Aguardando"),0,24,369,472,28,0,metricFont);
- recBtn=control(W("BUTTON"),W("Gravar  (Ctrl+Shift+F9)"),WS_TABSTOP|1,24,409,230,42,ID_RECORD,font);
- stopBtn=control(W("BUTTON"),W("Parar"),WS_TABSTOP,266,409,230,42,ID_STOP,font);
- openBtn=control(W("BUTTON"),W("Abrir pasta do vídeo"),WS_TABSTOP,24,469,230,34,ID_OPEN,font);
- updateBtn=control(W("BUTTON"),W("Verificar atualizações"),WS_TABSTOP,266,469,230,34,ID_UPDATE,font);
- creditFooter=control(W("STATIC"),W("Criado por: Adonias Nascimento"),0,24,512,472,18,0,subFont);
- versionFooter=control(W("STATIC"),W("Versão ") VERSION,0,24,530,472,18,0,subFont);
+ selectAreaBtn=control(W("BUTTON"),W("Selecionar área da tela"),WS_TABSTOP,24,301,230,32,ID_PICK_AREA,font);
+ fullScreenBtn=control(W("BUTTON"),W("Tela inteira"),WS_TABSTOP,266,301,230,32,ID_FULL_SCREEN,font);
+ areaLabel=control(W("STATIC"),W("Captura: tela principal inteira"),0,24,340,472,22,0,subFont);
+ status=control(W("STATIC"),W("Pronto para gravar"),0,24,376,472,43,0,font);
+ metrics=control(W("STATIC"),W("00:00  |  Aguardando"),0,24,423,472,28,0,metricFont);
+ recBtn=control(W("BUTTON"),W("Gravar  (Ctrl+Shift+F9)"),WS_TABSTOP|1,24,463,230,42,ID_RECORD,font);
+ stopBtn=control(W("BUTTON"),W("Parar"),WS_TABSTOP,266,463,230,42,ID_STOP,font);
+ openBtn=control(W("BUTTON"),W("Abrir pasta do vídeo"),WS_TABSTOP,24,523,230,34,ID_OPEN,font);
+ updateBtn=control(W("BUTTON"),W("Verificar atualizações"),WS_TABSTOP,266,523,230,34,ID_UPDATE,font);
+ creditFooter=control(W("STATIC"),W("Criado por: Adonias Nascimento"),0,24,566,472,18,0,subFont);
+ versionFooter=control(W("STATIC"),W("Versão ") VERSION,0,24,584,472,18,0,subFont);
  controls_busy(0);
 }
 static void paint(HWND hwnd){
- PAINTSTRUCT ps;HDC dc=BeginPaint(hwnd,&ps);RECT b={0,0,520,550},h={0,0,520,78},card={12,309,508,401},line={24,300,496,301},accent={20,19,25,57};
+ PAINTSTRUCT ps;HDC dc=BeginPaint(hwnd,&ps);RECT b={0,0,520,604},h={0,0,520,78},card={12,363,508,455},line={24,291,496,292},accent={20,19,25,57};
  FillRect(dc,&b,baseBrush);FillRect(dc,&h,headerBrush);FillRect(dc,&accent,greenBrush);FillRect(dc,&card,white);FillRect(dc,&line,white);
  SetBkMode(dc,1);SetTextColor(dc,RGB(255,255,255));SelectObject(dc,titleFont);RECT title={36,10,500,45};DrawTextW(dc,W("ZeusRecorder"),-1,&title,0);
  SetTextColor(dc,RGB(173,192,213));SelectObject(dc,subFont);RECT sub={37,47,502,68};DrawTextW(dc,W("Gravador de tela leve"),-1,&sub,0);
@@ -684,7 +813,7 @@ static LRESULT wndproc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
  case WM_CREATE:mainwin=hwnd;init_controls();SetTimer(hwnd,1,500,NULL);RegisterHotKey(hwnd,1,0x4000|2|4,0x78);return 0;
  case WM_PAINT:paint(hwnd);return 0;
  case WM_CTLCOLORSTATIC:if((HWND)lp==status||(HWND)lp==metrics){SetBkColor((HDC)wp,RGB(255,255,255));SetTextColor((HDC)wp,RGB(22,30,48));return (LRESULT)white;}SetBkColor((HDC)wp,RGB(242,246,251));SetTextColor((HDC)wp,RGB(26,38,56));return (LRESULT)baseBrush;
- case WM_COMMAND:switch(wp&0xffff){case ID_RECORD:start_record();break;case ID_STOP:stop_record();break;case ID_OPEN:show_folder();break;case ID_UPDATE:if(update_available)download_update();else check_update(1);break;}return 0;
+ case WM_COMMAND:switch(wp&0xffff){case ID_RECORD:start_record();break;case ID_STOP:stop_record();break;case ID_OPEN:show_folder();break;case ID_PICK_AREA:open_picker();break;case ID_FULL_SCREEN:full_screen();break;case ID_UPDATE:if(update_available)download_update();else check_update(1);break;}return 0;
  case WM_HOTKEY:if(active)stop_record();else start_record();return 0;
  case WM_TIMER:if(active&&rec_clock){WCHAR s[128]=W("");U64 sec=(GetTickCount64()-rec_clock)/1000;num(s,sec/60,2,ARR(s));wcat(s,W(":"),ARR(s));num(s,sec%60,2,ARR(s));wcat(s,W("  |  "),ARR(s));num(s,real_fps_x10/10,1,ARR(s));wcat(s,W(" FPS  |  "),ARR(s));num(s,frames_dropped,1,ARR(s));wcat(s,W(" perdidos"),ARR(s));SetWindowTextW(metrics,s);}return 0;
  case MSG_RECORDING:rec_clock=GetTickCount64();if(!stop_request)update_status(W("● Gravação em andamento"));return 0;
@@ -694,7 +823,7 @@ static LRESULT wndproc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
  case MSG_UPDATE:InterlockedExchange(&checking,0);EnableWindow(updateBtn,!active);if(update_available){SetWindowTextW(updateBtn,W("Atualizar ZeusRecorder"));if(!active)update_status(updStatus);}else if(wp&&!active)update_status(updStatus);
  if(wp&&!active&&!update_available)MessageBoxW(hwnd,updStatus,W("Atualizações"),0x40);return 0;
  case MSG_UPDATE_DONE:InterlockedExchange(&checking,0);InterlockedExchange(&downloading,0);controls_busy(0);if(wp){update_status(W("Instalando atualização..."));if(apply_update()){DestroyWindow(hwnd);return 0;}update_status(W("Não foi possível iniciar o atualizador."));}else{update_status(updStatus);MessageBoxW(hwnd,updStatus,W("Atualização"),0x30);}return 0;
- case WM_CLOSE:if(active){if(MessageBoxW(hwnd,W("Parar e salvar a gravação antes de fechar?"),W("ZeusRecorder"),0x24)==6){closing=1;stop_record();}return 0;}if(checking){MessageBoxW(hwnd,W("Aguarde a verificação ou o download da atualização."),W("ZeusRecorder"),0x40);return 0;}DestroyWindow(hwnd);return 0;
+ case WM_CLOSE:if(picker)close_picker(picker);if(active){if(MessageBoxW(hwnd,W("Parar e salvar a gravação antes de fechar?"),W("ZeusRecorder"),0x24)==6){closing=1;stop_record();}return 0;}if(checking){MessageBoxW(hwnd,W("Aguarde a verificação ou o download da atualização."),W("ZeusRecorder"),0x40);return 0;}DestroyWindow(hwnd);return 0;
  case WM_DESTROY:KillTimer(hwnd,1);UnregisterHotKey(hwnd,1);PostQuitMessage(0);return 0;
  }
  return DefWindowProcW(hwnd,msg,wp,lp);
@@ -709,13 +838,16 @@ void entry(void){
  mediaInit=init_media();
  WNDCLASSEX wc;memset(&wc,0,sizeof(wc));wc.cbSize=sizeof(wc);wc.proc=wndproc;wc.instance=instance;wc.cursor=LoadCursorW(NULL,(LPCWSTR)32512);wc.icon=LoadIconW(instance,(LPCWSTR)1);wc.klass=W("ZeusRecorderWindow");
  if(!RegisterClassExW(&wc)){startup_error("RegisterClassExW");EXIT(11);}
- HWND hwnd=CreateWindowExW(0,wc.klass,W("ZeusRecorder"),0x00ca0000U,0x80000000,0x80000000,536,590,NULL,NULL,instance,NULL);
+ WNDCLASSEX area_wc=wc;area_wc.proc=area_proc;area_wc.cursor=LoadCursorW(NULL,(LPCWSTR)32515);
+ area_wc.klass=pickerClass;area_wc.icon=NULL;
+ if(!RegisterClassExW(&area_wc)){startup_error("RegisterClassExW / Area");EXIT(11);}
+ HWND hwnd=CreateWindowExW(0,wc.klass,W("ZeusRecorder"),0x00ca0000U,0x80000000,0x80000000,536,644,NULL,NULL,instance,NULL);
  if(!hwnd){startup_error("CreateWindowExW");EXIT(12);}
  ShowWindow(hwnd,1);UpdateWindow(hwnd);
- if(!status||!recBtn||!stopBtn||!fpsSelect||!resSelect||!audioSelect||!updateBtn||!creditFooter||!versionFooter){
+ if(!status||!recBtn||!stopBtn||!fpsSelect||!resSelect||!audioSelect||!updateBtn||!creditFooter||!versionFooter||!selectAreaBtn||!fullScreenBtn||!areaLabel){
    startup_error("Falha ao criar controles da janela");EXIT(13);
  }
- if(probe){DestroyWindow(hwnd);EXIT(0);}
+ if(probe){int ok=picker_probe();if(picker)close_picker(picker);DestroyWindow(hwnd);EXIT(ok?0:14);}
  if(!mediaInit){update_status(W("Media Foundation indisponível. Confira o Media Feature Pack."));EnableWindow(recBtn,FALSE);}
  check_update(0);MSG msg;while(GetMessageW(&msg,NULL,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}EXIT(0);
 }
