@@ -1,5 +1,5 @@
-/* ZeusRecorder — native, dependency-free Windows x64 screen recorder.
-   Windows APIs are dynamically linked; build.py creates a PE from GCC. */
+/* ZeusRecorder — native Windows x64 screen recorder.
+   Release builds use the standard MinGW-w64 Windows toolchain. */
 typedef unsigned char BYTE; typedef unsigned short WORD, WCHAR;
 typedef unsigned int DWORD, UINT, U32; typedef int BOOL, HRESULT, LONG;
 typedef unsigned long long U64, WPARAM; typedef long long I64, LPARAM, LRESULT;
@@ -10,7 +10,7 @@ typedef const WCHAR *LPCWSTR;
 #define FALSE 0
 #define FAIL(x) ((HRESULT)(x)<0)
 #define W(x) L##x
-#define VERSION W("1.0.0")
+#define VERSION W("1.0.1")
 #define REPO W("Adonias864/ZeusRecorder")
 #define MAXPATH 1024
 #define ARR(a) (sizeof(a)/sizeof((a)[0]))
@@ -34,6 +34,14 @@ typedef struct { WORD format,channels; DWORD sampleRate,avgBytes; WORD blockAlig
 typedef struct { WAVEFORMAT base; WORD validBits; DWORD channelMask; GUID subFormat; } WAVEEXT;
 #pragma pack(pop)
 
+#ifdef _WIN32
+__declspec(dllimport) HMODULE LoadLibraryW(LPCWSTR);
+__declspec(dllimport) void *GetProcAddress(HMODULE,const char*);
+__declspec(dllimport) void ExitProcess(DWORD);
+#define LOAD LoadLibraryW
+#define GET GetProcAddress
+#define EXIT ExitProcess
+#else
 void *bootstrap_iat[4] __attribute__((section(".data")))={0};
 typedef HMODULE (*LoadLibraryType)(LPCWSTR);
 typedef void *(*GetProcType)(HMODULE,const char*);
@@ -41,8 +49,16 @@ typedef void (*ExitType)(DWORD);
 #define LOAD ((LoadLibraryType)bootstrap_iat[0])
 #define GET ((GetProcType)bootstrap_iat[1])
 #define EXIT ((ExitType)bootstrap_iat[2])
+#endif
 #define API(ret,name,...) static ret (*name)(__VA_ARGS__)
-#define IMPORT(mod,name) do { name=(void*)GET(mod,#name); if(!name) return FALSE; }while(0)
+static const char *missing_api="Bibliotecas do Windows";
+#define IMPORT(mod,name) do { name=(void*)GET(mod,#name); if(!name){missing_api=#name;return FALSE;} }while(0)
+static void startup_error(const char *reason){
+ HMODULE u=LOAD(W("user32.dll"));if(!u)return;
+ typedef int (*MsgA)(HWND,const char*,const char*,UINT);
+ MsgA msg=(MsgA)GET(u,"MessageBoxA");
+ if(msg)msg(NULL,reason,"ZeusRecorder - falha na inicializacao",0x10);
+}
 API(HINSTANCE,GetModuleHandleW,LPCWSTR);
 API(BOOL,SetDefaultDllDirectories,DWORD);
 API(HANDLE,GetProcessHeap,void);
@@ -52,7 +68,7 @@ API(void,Sleep,DWORD);
 API(BOOL,QueryPerformanceCounter,I64*);
 API(BOOL,QueryPerformanceFrequency,I64*);
 API(U64,GetTickCount64,void);
-API(LONG,InterlockedExchange,volatile LONG*,LONG);
+static inline LONG InterlockedExchange(volatile LONG *target,LONG value){return __atomic_exchange_n(target,value,__ATOMIC_SEQ_CST);}
 API(HANDLE,CreateThread,void*,SIZE_T,DWORD(*)(void*),void*,DWORD,DWORD*);
 API(BOOL,CloseHandle,HANDLE);
 API(DWORD,WaitForSingleObject,HANDLE,DWORD);
@@ -139,10 +155,11 @@ API(UINT,timeEndPeriod,UINT);
 static HINSTANCE instance; static HANDLE heap;
 static int init_win(void){
  HMODULE k=LOAD(W("kernel32.dll"));
- if(!k)return 0;IMPORT(k,SetDefaultDllDirectories);if(!SetDefaultDllDirectories(0x800))return 0;
+ if(!k){missing_api="kernel32.dll";return 0;}
+ IMPORT(k,SetDefaultDllDirectories);if(!SetDefaultDllDirectories(0x800)){missing_api="SetDefaultDllDirectories";return 0;}
  HMODULE u=LOAD(W("user32.dll")), g=LOAD(W("gdi32.dll")), c=LOAD(W("comdlg32.dll")), sh=LOAD(W("shell32.dll"));
- if(!k||!u||!g||!c||!sh)return 0;
- IMPORT(k,GetModuleHandleW);IMPORT(k,GetProcessHeap);IMPORT(k,HeapAlloc);IMPORT(k,HeapFree);IMPORT(k,Sleep);IMPORT(k,QueryPerformanceCounter);IMPORT(k,QueryPerformanceFrequency);IMPORT(k,GetTickCount64);IMPORT(k,InterlockedExchange);IMPORT(k,CreateThread);IMPORT(k,CloseHandle);IMPORT(k,WaitForSingleObject);IMPORT(k,GetCurrentProcessId);IMPORT(k,OpenProcess);IMPORT(k,GetModuleFileNameW);IMPORT(k,GetTempPathW);IMPORT(k,GetEnvironmentVariableW);IMPORT(k,CreateDirectoryW);IMPORT(k,CopyFileW);IMPORT(k,DeleteFileW);IMPORT(k,MoveFileExW);IMPORT(k,CreateProcessW);IMPORT(k,CreateFileW);IMPORT(k,WriteFile);IMPORT(k,ReadFile);IMPORT(k,GetFileAttributesW);IMPORT(k,GetLocalTime);IMPORT(k,GetCommandLineW);IMPORT(k,LocalFree);
+ if(!u||!g||!c||!sh){missing_api="user32/gdi32/comdlg32/shell32";return 0;}
+ IMPORT(k,GetModuleHandleW);IMPORT(k,GetProcessHeap);IMPORT(k,HeapAlloc);IMPORT(k,HeapFree);IMPORT(k,Sleep);IMPORT(k,QueryPerformanceCounter);IMPORT(k,QueryPerformanceFrequency);IMPORT(k,GetTickCount64);IMPORT(k,CreateThread);IMPORT(k,CloseHandle);IMPORT(k,WaitForSingleObject);IMPORT(k,GetCurrentProcessId);IMPORT(k,OpenProcess);IMPORT(k,GetModuleFileNameW);IMPORT(k,GetTempPathW);IMPORT(k,GetEnvironmentVariableW);IMPORT(k,CreateDirectoryW);IMPORT(k,CopyFileW);IMPORT(k,DeleteFileW);IMPORT(k,MoveFileExW);IMPORT(k,CreateProcessW);IMPORT(k,CreateFileW);IMPORT(k,WriteFile);IMPORT(k,ReadFile);IMPORT(k,GetFileAttributesW);IMPORT(k,GetLocalTime);IMPORT(k,GetCommandLineW);IMPORT(k,LocalFree);
  IMPORT(u,SetProcessDPIAware);IMPORT(u,RegisterClassExW);IMPORT(u,CreateWindowExW);IMPORT(u,DefWindowProcW);IMPORT(u,ShowWindow);IMPORT(u,UpdateWindow);IMPORT(u,GetMessageW);IMPORT(u,TranslateMessage);IMPORT(u,DispatchMessageW);IMPORT(u,PostQuitMessage);IMPORT(u,PostMessageW);IMPORT(u,SendMessageW);IMPORT(u,SetWindowTextW);IMPORT(u,EnableWindow);IMPORT(u,DestroyWindow);IMPORT(u,InvalidateRect);IMPORT(u,BeginPaint);IMPORT(u,EndPaint);IMPORT(u,FillRect);IMPORT(u,DrawTextW);IMPORT(u,MessageBoxW);IMPORT(u,LoadCursorW);IMPORT(u,LoadIconW);IMPORT(u,SetTimer);IMPORT(u,KillTimer);IMPORT(u,GetSystemMetrics);IMPORT(u,GetDC);IMPORT(u,ReleaseDC);IMPORT(u,GetCursorInfo);IMPORT(u,GetIconInfo);IMPORT(u,DrawIconEx);IMPORT(u,RegisterHotKey);IMPORT(u,UnregisterHotKey);
  IMPORT(g,CreateCompatibleDC);IMPORT(g,DeleteDC);IMPORT(g,CreateDIBSection);IMPORT(g,SelectObject);IMPORT(g,DeleteObject);IMPORT(g,BitBlt);IMPORT(g,StretchBlt);IMPORT(g,SetStretchBltMode);IMPORT(g,GdiFlush);IMPORT(g,CreateFontW);IMPORT(g,CreateSolidBrush);IMPORT(g,SetTextColor);IMPORT(g,SetBkColor);IMPORT(g,SetBkMode);
  IMPORT(c,GetSaveFileNameW); IMPORT(sh,ShellExecuteW);IMPORT(sh,CommandLineToArgvW);
@@ -230,22 +247,26 @@ static HRESULT sample_end(Encoder*e,void *s,void*b,DWORD stream,DWORD bytes,I64 
  HR(METHOD(s,36,HRESULT,I64)(s,timestamp));HR(METHOD(s,38,HRESULT,I64)(s,duration));HR(METHOD(e->writer,6,HRESULT,DWORD,void*)(e->writer,stream,s));
  end:release(b);release(s);return hr;
 }
-typedef struct{HDC screen,mem;HBITMAP bitmap;HGDIOBJ prior;BYTE*bits;int sw,sh,w,h;HICON lastCursor;int hx,hy;} Capture;
+typedef struct{HDC screen,mem;HBITMAP bitmap;HGDIOBJ prior;BYTE*bits;int sw,sh,w,h,dx,dy,dw,dh;HICON lastCursor;int hx,hy;} Capture;
 static int capture_open(Capture*c,int w,int h){
  memset(c,0,sizeof(*c));c->sw=GetSystemMetrics(0);c->sh=GetSystemMetrics(1);c->w=w;c->h=h;
+ c->dw=w;c->dh=h;
+ if((I64)c->sw*h>(I64)c->sh*w)c->dh=(int)((I64)c->sh*w/c->sw);
+ else c->dw=(int)((I64)c->sw*h/c->sh);
+ c->dx=(w-c->dw)/2;c->dy=(h-c->dh)/2;
  c->screen=GetDC(NULL);if(!c->screen)return 0;c->mem=CreateCompatibleDC(c->screen);if(!c->mem)return 0;
  BMI b;memset(&b,0,sizeof(b));b.h.size=40;b.h.width=w;b.h.height=-h;b.h.planes=1;b.h.bitcount=32;
- c->bitmap=CreateDIBSection(c->mem,&b,0,(void**)&c->bits,NULL,0);if(!c->bitmap||!c->bits)return 0;c->prior=SelectObject(c->mem,c->bitmap);SetStretchBltMode(c->mem,3);return 1;
+ c->bitmap=CreateDIBSection(c->mem,&b,0,(void**)&c->bits,NULL,0);if(!c->bitmap||!c->bits)return 0;c->prior=SelectObject(c->mem,c->bitmap);memset(c->bits,0,(SIZE_T)w*h*4);SetStretchBltMode(c->mem,3);return 1;
 }
 static void capture_close(Capture*c){if(c->mem&&c->prior)SelectObject(c->mem,c->prior);if(c->bitmap)DeleteObject(c->bitmap);if(c->mem)DeleteDC(c->mem);if(c->screen)ReleaseDC(NULL,c->screen);}
 static int capture_frame(Capture*c,int cursor){
  BOOL ok;if(GetSystemMetrics(0)!=c->sw||GetSystemMetrics(1)!=c->sh)return 0;if(c->sw==c->w&&c->sh==c->h){ok=BitBlt(c->mem,0,0,c->w,c->h,c->screen,0,0,0x40cc0020);if(!ok)ok=BitBlt(c->mem,0,0,c->w,c->h,c->screen,0,0,0xcc0020);}
- else{ok=StretchBlt(c->mem,0,0,c->w,c->h,c->screen,0,0,c->sw,c->sh,0x40cc0020);if(!ok)ok=StretchBlt(c->mem,0,0,c->w,c->h,c->screen,0,0,c->sw,c->sh,0xcc0020);}
+ else{ok=StretchBlt(c->mem,c->dx,c->dy,c->dw,c->dh,c->screen,0,0,c->sw,c->sh,0x40cc0020);if(!ok)ok=StretchBlt(c->mem,c->dx,c->dy,c->dw,c->dh,c->screen,0,0,c->sw,c->sh,0xcc0020);}
  if(!ok)return 0;
  if(cursor){CURSORINFO ci;ci.cbSize=sizeof(ci);if(GetCursorInfo(&ci)&&(ci.flags&1)){
  if(ci.hCursor!=c->lastCursor){ICONINFO ii;if(GetIconInfo(ci.hCursor,&ii)){c->hx=ii.xHotspot;c->hy=ii.yHotspot;if(ii.hbmMask)DeleteObject(ii.hbmMask);if(ii.hbmColor)DeleteObject(ii.hbmColor);}c->lastCursor=ci.hCursor;}
- int cw=GetSystemMetrics(13)*c->w/c->sw,ch=GetSystemMetrics(14)*c->h/c->sh;
- DrawIconEx(c->mem,(ci.ptScreenPos.x-c->hx)*c->w/c->sw,(ci.ptScreenPos.y-c->hy)*c->h/c->sh,ci.hCursor,cw>0?cw:1,ch>0?ch:1,0,NULL,3);}}
+ int cw=GetSystemMetrics(13)*c->dw/c->sw,ch=GetSystemMetrics(14)*c->dh/c->sh;
+ if(ci.ptScreenPos.x>=0&&ci.ptScreenPos.x<c->sw&&ci.ptScreenPos.y>=0&&ci.ptScreenPos.y<c->sh)DrawIconEx(c->mem,c->dx+(ci.ptScreenPos.x-c->hx)*c->dw/c->sw,c->dy+(ci.ptScreenPos.y-c->hy)*c->dh/c->sh,ci.hCursor,cw>0?cw:1,ch>0?ch:1,0,NULL,3);}}
  GdiFlush();return 1;
 }
 static inline int ypixel(const BYTE*p){return ((66*p[2]+129*p[1]+25*p[0]+128)>>8)+16;}
@@ -553,7 +574,8 @@ static void start_record(void){
  if(active||downloading||!mediaInit)return;
  int sw=GetSystemMetrics(0),sh=GetSystemMetrics(1);if(sw<2||sh<2){MessageBoxW(mainwin,W("Resolução de tela inválida."),W("ZeusRecorder"),0x30);return;}
  int targets[]={360,480,720,1080,0};int index=choice(resSelect);int target=targets[index>=0&&index<5?index:1];
- config.h=target&&target<sh?target:sh;config.h&=~1;config.w=((int)((I64)sw*config.h/sh))&~1;
+ config.h=target?target:sh;config.h&=~1;config.w=((int)((I64)sw*config.h/sh))&~1;
+ if(target==1080){config.w=1920;config.h=1080;}
  if(config.w>3840){config.w=3840;config.h=((int)((I64)sh*config.w/sw))&~1;}
  config.fps=choice(fpsSelect)==1?60:30;config.audio=choice(audioSelect);config.hw=checked(hwCheck);config.cursor=checked(cursorCheck);
  int q=choice(qualitySelect);I64 bps=(I64)config.w*config.h*config.fps*(q==0?6:q==1?11:18)/100;
@@ -591,7 +613,7 @@ static void init_controls(void){
  const WCHAR*a[]={W("Sem áudio"),W("Áudio do sistema"),W("Microfone"),W("Sistema + microfone")};
  const WCHAR*q[]={W("Compacta"),W("Equilibrada"),W("Alta")};
  label(W("Taxa de quadros"),24,96,220,22);label(W("Resolução"),266,96,226,22);
- fpsSelect=combo(ID_FPS,24,122,230,f,ARR(f),0);resSelect=combo(ID_RES,266,122,230,r,ARR(r),1);
+ fpsSelect=combo(ID_FPS,24,122,230,f,ARR(f),0);resSelect=combo(ID_RES,266,122,230,r,ARR(r),3);
  label(W("Fonte de áudio"),24,168,230,22);label(W("Qualidade MP4"),266,168,230,22);
  audioSelect=combo(ID_AUDIO,24,194,230,a,ARR(a),1);qualitySelect=combo(ID_QUALITY,266,194,230,q,ARR(q),0);
  hwCheck=check(ID_HW,W("Preferir aceleração por hardware"),24,239,465,1);
@@ -634,13 +656,26 @@ static LRESULT wndproc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
  return DefWindowProcW(hwnd,msg,wp,lp);
 }
 void entry(void){
- if(!init_win())EXIT(1);if(updater_mode())EXIT(0);SetProcessDPIAware();QueryPerformanceFrequency(&freq);
+ if(!init_win()){startup_error(missing_api);EXIT(10);}
+ if(updater_mode())EXIT(0);
+ int argc=0,probe=0;WCHAR **args=CommandLineToArgvW(GetCommandLineW(),&argc);
+ if(args){if(argc==2&&weq(args[1],W("--startup-check")))probe=1;LocalFree(args);}
+ SetProcessDPIAware();QueryPerformanceFrequency(&freq);
  if(!freq){MessageBoxW(NULL,W("Relógio de alta precisão indisponível."),W("ZeusRecorder"),0x10);EXIT(1);}
  mediaInit=init_media();
  WNDCLASSEX wc;memset(&wc,0,sizeof(wc));wc.cbSize=sizeof(wc);wc.proc=wndproc;wc.instance=instance;wc.cursor=LoadCursorW(NULL,(LPCWSTR)32512);wc.icon=LoadIconW(instance,(LPCWSTR)1);wc.klass=W("ZeusRecorderWindow");
- if(!RegisterClassExW(&wc))EXIT(1);
+ if(!RegisterClassExW(&wc)){startup_error("RegisterClassExW");EXIT(11);}
  HWND hwnd=CreateWindowExW(0,wc.klass,W("ZeusRecorder"),0x00ca0000U,0x80000000,0x80000000,536,590,NULL,NULL,instance,NULL);
- if(!hwnd)EXIT(1);ShowWindow(hwnd,1);UpdateWindow(hwnd);
- if(!mediaInit){update_status(W("Media Foundation indisponível neste Windows."));EnableWindow(recBtn,FALSE);MessageBoxW(hwnd,W("O Windows não possui os componentes de mídia necessários. No Windows N, instale o Media Feature Pack."),W("ZeusRecorder"),0x30);}
+ if(!hwnd){startup_error("CreateWindowExW");EXIT(12);}
+ ShowWindow(hwnd,1);UpdateWindow(hwnd);
+ if(!status||!recBtn||!stopBtn||!fpsSelect||!resSelect||!audioSelect||!updateBtn){
+   startup_error("Falha ao criar controles da janela");EXIT(13);
+ }
+ if(probe){DestroyWindow(hwnd);EXIT(0);}
+ if(!mediaInit){update_status(W("Media Foundation indisponível. Confira o Media Feature Pack."));EnableWindow(recBtn,FALSE);}
  check_update(0);MSG msg;while(GetMessageW(&msg,NULL,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}EXIT(0);
 }
+
+#ifdef _WIN32
+int main(void){entry();return 0;}
+#endif
