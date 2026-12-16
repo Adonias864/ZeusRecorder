@@ -10,7 +10,7 @@ typedef const WCHAR *LPCWSTR;
 #define FALSE 0
 #define FAIL(x) ((HRESULT)(x)<0)
 #define W(x) L##x
-#define VERSION W("1.0.1")
+#define VERSION W("1.0.3")
 #define REPO W("Adonias864/ZeusRecorder")
 #define MAXPATH 1024
 #define ARR(a) (sizeof(a)/sizeof((a)[0]))
@@ -19,6 +19,7 @@ typedef struct { LONG x,y; } POINT;
 typedef struct { LONG left,top,right,bottom; } RECT;
 typedef struct { DWORD cbSize; DWORD flags; HICON hCursor; POINT ptScreenPos; } CURSORINFO;
 typedef struct { BOOL fIcon; DWORD xHotspot,yHotspot; HBITMAP hbmMask,hbmColor; } ICONINFO;
+typedef struct { LONG type,width,height,stride; WORD planes,bits; void *data; } CURSOR_BITMAP;
 typedef struct { DWORD size; LONG width,height; WORD planes,bitcount; DWORD compression,sizeimage; LONG xppm,yppm; DWORD clrused,clrimportant; } BMIH;
 typedef struct { BMIH h; DWORD colors[3]; } BMI;
 typedef struct { HWND hwnd; UINT message; WPARAM wParam; LPARAM lParam; DWORD time; POINT pt; DWORD private_; } MSG;
@@ -127,6 +128,7 @@ API(BOOL,DeleteDC,HDC);
 API(HBITMAP,CreateDIBSection,HDC,const BMI*,UINT,void**,HANDLE,DWORD);
 API(HGDIOBJ,SelectObject,HDC,HGDIOBJ);
 API(BOOL,DeleteObject,HGDIOBJ);
+API(int,GetObjectW,HGDIOBJ,int,void*);
 API(BOOL,BitBlt,HDC,int,int,int,int,HDC,int,int,DWORD);
 API(BOOL,StretchBlt,HDC,int,int,int,int,HDC,int,int,int,int,DWORD);
 API(int,SetStretchBltMode,HDC,int);
@@ -161,7 +163,7 @@ static int init_win(void){
  if(!u||!g||!c||!sh){missing_api="user32/gdi32/comdlg32/shell32";return 0;}
  IMPORT(k,GetModuleHandleW);IMPORT(k,GetProcessHeap);IMPORT(k,HeapAlloc);IMPORT(k,HeapFree);IMPORT(k,Sleep);IMPORT(k,QueryPerformanceCounter);IMPORT(k,QueryPerformanceFrequency);IMPORT(k,GetTickCount64);IMPORT(k,CreateThread);IMPORT(k,CloseHandle);IMPORT(k,WaitForSingleObject);IMPORT(k,GetCurrentProcessId);IMPORT(k,OpenProcess);IMPORT(k,GetModuleFileNameW);IMPORT(k,GetTempPathW);IMPORT(k,GetEnvironmentVariableW);IMPORT(k,CreateDirectoryW);IMPORT(k,CopyFileW);IMPORT(k,DeleteFileW);IMPORT(k,MoveFileExW);IMPORT(k,CreateProcessW);IMPORT(k,CreateFileW);IMPORT(k,WriteFile);IMPORT(k,ReadFile);IMPORT(k,GetFileAttributesW);IMPORT(k,GetLocalTime);IMPORT(k,GetCommandLineW);IMPORT(k,LocalFree);
  IMPORT(u,SetProcessDPIAware);IMPORT(u,RegisterClassExW);IMPORT(u,CreateWindowExW);IMPORT(u,DefWindowProcW);IMPORT(u,ShowWindow);IMPORT(u,UpdateWindow);IMPORT(u,GetMessageW);IMPORT(u,TranslateMessage);IMPORT(u,DispatchMessageW);IMPORT(u,PostQuitMessage);IMPORT(u,PostMessageW);IMPORT(u,SendMessageW);IMPORT(u,SetWindowTextW);IMPORT(u,EnableWindow);IMPORT(u,DestroyWindow);IMPORT(u,InvalidateRect);IMPORT(u,BeginPaint);IMPORT(u,EndPaint);IMPORT(u,FillRect);IMPORT(u,DrawTextW);IMPORT(u,MessageBoxW);IMPORT(u,LoadCursorW);IMPORT(u,LoadIconW);IMPORT(u,SetTimer);IMPORT(u,KillTimer);IMPORT(u,GetSystemMetrics);IMPORT(u,GetDC);IMPORT(u,ReleaseDC);IMPORT(u,GetCursorInfo);IMPORT(u,GetIconInfo);IMPORT(u,DrawIconEx);IMPORT(u,RegisterHotKey);IMPORT(u,UnregisterHotKey);
- IMPORT(g,CreateCompatibleDC);IMPORT(g,DeleteDC);IMPORT(g,CreateDIBSection);IMPORT(g,SelectObject);IMPORT(g,DeleteObject);IMPORT(g,BitBlt);IMPORT(g,StretchBlt);IMPORT(g,SetStretchBltMode);IMPORT(g,GdiFlush);IMPORT(g,CreateFontW);IMPORT(g,CreateSolidBrush);IMPORT(g,SetTextColor);IMPORT(g,SetBkColor);IMPORT(g,SetBkMode);
+ IMPORT(g,CreateCompatibleDC);IMPORT(g,DeleteDC);IMPORT(g,CreateDIBSection);IMPORT(g,SelectObject);IMPORT(g,DeleteObject);IMPORT(g,GetObjectW);IMPORT(g,BitBlt);IMPORT(g,StretchBlt);IMPORT(g,SetStretchBltMode);IMPORT(g,GdiFlush);IMPORT(g,CreateFontW);IMPORT(g,CreateSolidBrush);IMPORT(g,SetTextColor);IMPORT(g,SetBkColor);IMPORT(g,SetBkMode);
  IMPORT(c,GetSaveFileNameW); IMPORT(sh,ShellExecuteW);IMPORT(sh,CommandLineToArgvW);
  instance=GetModuleHandleW(NULL); heap=GetProcessHeap(); return 1;
 }
@@ -207,6 +209,7 @@ G(H264,34363248,0000,0010,80,00,00,aa,00,38,9b,71);
 G(NV12,3231564e,0000,0010,80,00,00,aa,00,38,9b,71);
 G(PCM,00000001,0000,0010,80,00,00,aa,00,38,9b,71);
 G(AAC,00001610,0000,0010,80,00,00,aa,00,38,9b,71);
+G(UNTHROTTLED,08b845d8,2b74,4afe,9d,53,be,16,d2,d5,ae,4f);
 G(DEVENUM,bcde0395,e52f,467c,8e,3d,c4,57,92,91,69,2e);
 G(IENUM,a95664d2,9614,4f35,a7,46,de,8d,b6,36,17,e6);
 G(IAUDIO,1cb9ad4c,dbfa,4c32,b1,78,c2,f5,68,a7,03,b2);
@@ -230,7 +233,7 @@ static HRESULT audioType(void**p,int input){
  end:release(t);return hr;
 }
 static HRESULT enc_open(Encoder *e,LPCWSTR path,int w,int h,int fps,int bps,int audio,int hw){
- HRESULT hr=0;void *attr=NULL,*v=NULL,*a=NULL;memset(e,0,sizeof(*e));HR(MFCreateAttributes(&attr,1));HR(set32(attr,&HARDWARE,(UINT)hw));HR(MFCreateSinkWriterFromURL(path,NULL,attr,&e->writer));
+ HRESULT hr=0;void *attr=NULL,*v=NULL,*a=NULL;memset(e,0,sizeof(*e));HR(MFCreateAttributes(&attr,2));HR(set32(attr,&HARDWARE,(UINT)hw));HR(set32(attr,&UNTHROTTLED,1));HR(MFCreateSinkWriterFromURL(path,NULL,attr,&e->writer));
  HR(videoType(&v,w,h,fps,bps,0));HR(METHOD(e->writer,3,HRESULT,void*,DWORD*)(e->writer,v,&e->video));release(v);v=NULL;
  HR(videoType(&v,w,h,fps,bps,1));HR(METHOD(e->writer,4,HRESULT,DWORD,void*,void*)(e->writer,e->video,v,NULL));
  if(audio){HR(audioType(&a,0));HR(METHOD(e->writer,3,HRESULT,void*,DWORD*)(e->writer,a,&e->audio));release(a);a=NULL;HR(audioType(&a,1));HR(METHOD(e->writer,4,HRESULT,DWORD,void*,void*)(e->writer,e->audio,a,NULL));}
@@ -247,26 +250,37 @@ static HRESULT sample_end(Encoder*e,void *s,void*b,DWORD stream,DWORD bytes,I64 
  HR(METHOD(s,36,HRESULT,I64)(s,timestamp));HR(METHOD(s,38,HRESULT,I64)(s,duration));HR(METHOD(e->writer,6,HRESULT,DWORD,void*)(e->writer,stream,s));
  end:release(b);release(s);return hr;
 }
-typedef struct{HDC screen,mem;HBITMAP bitmap;HGDIOBJ prior;BYTE*bits;int sw,sh,w,h,dx,dy,dw,dh;HICON lastCursor;int hx,hy;} Capture;
+typedef struct{HDC screen,mem;HBITMAP bitmap;HGDIOBJ prior;BYTE*bits;int sw,sh,w,h;HICON lastCursor;int hx,hy,cw,ch;} Capture;
 static int capture_open(Capture*c,int w,int h){
  memset(c,0,sizeof(*c));c->sw=GetSystemMetrics(0);c->sh=GetSystemMetrics(1);c->w=w;c->h=h;
- c->dw=w;c->dh=h;
- if((I64)c->sw*h>(I64)c->sh*w)c->dh=(int)((I64)c->sh*w/c->sw);
- else c->dw=(int)((I64)c->sw*h/c->sh);
- c->dx=(w-c->dw)/2;c->dy=(h-c->dh)/2;
  c->screen=GetDC(NULL);if(!c->screen)return 0;c->mem=CreateCompatibleDC(c->screen);if(!c->mem)return 0;
  BMI b;memset(&b,0,sizeof(b));b.h.size=40;b.h.width=w;b.h.height=-h;b.h.planes=1;b.h.bitcount=32;
- c->bitmap=CreateDIBSection(c->mem,&b,0,(void**)&c->bits,NULL,0);if(!c->bitmap||!c->bits)return 0;c->prior=SelectObject(c->mem,c->bitmap);memset(c->bits,0,(SIZE_T)w*h*4);SetStretchBltMode(c->mem,3);return 1;
+ c->bitmap=CreateDIBSection(c->mem,&b,0,(void**)&c->bits,NULL,0);if(!c->bitmap||!c->bits)return 0;c->prior=SelectObject(c->mem,c->bitmap);SetStretchBltMode(c->mem,3);return 1;
 }
 static void capture_close(Capture*c){if(c->mem&&c->prior)SelectObject(c->mem,c->prior);if(c->bitmap)DeleteObject(c->bitmap);if(c->mem)DeleteDC(c->mem);if(c->screen)ReleaseDC(NULL,c->screen);}
+static int scale_cursor(int value,int target,int screen){
+ I64 n=(I64)value*target;return n>=0?(int)((n+screen/2)/screen):-(int)((-n+screen/2)/screen);
+}
 static int capture_frame(Capture*c,int cursor){
  BOOL ok;if(GetSystemMetrics(0)!=c->sw||GetSystemMetrics(1)!=c->sh)return 0;if(c->sw==c->w&&c->sh==c->h){ok=BitBlt(c->mem,0,0,c->w,c->h,c->screen,0,0,0x40cc0020);if(!ok)ok=BitBlt(c->mem,0,0,c->w,c->h,c->screen,0,0,0xcc0020);}
- else{ok=StretchBlt(c->mem,c->dx,c->dy,c->dw,c->dh,c->screen,0,0,c->sw,c->sh,0x40cc0020);if(!ok)ok=StretchBlt(c->mem,c->dx,c->dy,c->dw,c->dh,c->screen,0,0,c->sw,c->sh,0xcc0020);}
+ else{ok=StretchBlt(c->mem,0,0,c->w,c->h,c->screen,0,0,c->sw,c->sh,0x40cc0020);if(!ok)ok=StretchBlt(c->mem,0,0,c->w,c->h,c->screen,0,0,c->sw,c->sh,0xcc0020);}
  if(!ok)return 0;
- if(cursor){CURSORINFO ci;ci.cbSize=sizeof(ci);if(GetCursorInfo(&ci)&&(ci.flags&1)){
- if(ci.hCursor!=c->lastCursor){ICONINFO ii;if(GetIconInfo(ci.hCursor,&ii)){c->hx=ii.xHotspot;c->hy=ii.yHotspot;if(ii.hbmMask)DeleteObject(ii.hbmMask);if(ii.hbmColor)DeleteObject(ii.hbmColor);}c->lastCursor=ci.hCursor;}
- int cw=GetSystemMetrics(13)*c->dw/c->sw,ch=GetSystemMetrics(14)*c->dh/c->sh;
- if(ci.ptScreenPos.x>=0&&ci.ptScreenPos.x<c->sw&&ci.ptScreenPos.y>=0&&ci.ptScreenPos.y<c->sh)DrawIconEx(c->mem,c->dx+(ci.ptScreenPos.x-c->hx)*c->dw/c->sw,c->dy+(ci.ptScreenPos.y-c->hy)*c->dh/c->sh,ci.hCursor,cw>0?cw:1,ch>0?ch:1,0,NULL,3);}}
+ if(cursor){CURSORINFO ci;ci.cbSize=sizeof(ci);if(GetCursorInfo(&ci)&&(ci.flags&1)&&ci.hCursor){
+ if(ci.hCursor!=c->lastCursor){
+ ICONINFO ii;if(GetIconInfo(ci.hCursor,&ii)){
+ CURSOR_BITMAP bm;HBITMAP icon=ii.hbmColor?ii.hbmColor:ii.hbmMask;
+ c->cw=GetSystemMetrics(13);c->ch=GetSystemMetrics(14);
+ if(icon&&GetObjectW(icon,sizeof(bm),&bm)==sizeof(bm)&&bm.width>0&&bm.height>0){
+ c->cw=bm.width;c->ch=ii.hbmColor?bm.height:bm.height/2;}
+ c->hx=(int)ii.xHotspot;c->hy=(int)ii.yHotspot;c->lastCursor=ci.hCursor;
+ if(ii.hbmMask)DeleteObject(ii.hbmMask);if(ii.hbmColor)DeleteObject(ii.hbmColor);
+ }}
+ if(c->lastCursor==ci.hCursor){
+ int cw=scale_cursor(c->cw,c->w,c->sw),ch=scale_cursor(c->ch,c->h,c->sh);
+ int x=scale_cursor(ci.ptScreenPos.x,c->w,c->sw)-scale_cursor(c->hx,c->w,c->sw);
+ int y=scale_cursor(ci.ptScreenPos.y,c->h,c->sh)-scale_cursor(c->hy,c->h,c->sh);
+ DrawIconEx(c->mem,x,y,ci.hCursor,cw>0?cw:1,ch>0?ch:1,0,NULL,3);
+ }}}
  GdiFlush();return 1;
 }
 static inline int ypixel(const BYTE*p){return ((66*p[2]+129*p[1]+25*p[0]+128)>>8)+16;}
@@ -281,8 +295,9 @@ static void nv12(BYTE*d,const BYTE*s,int w,int h){
 #define RATE 48000
 #define RING (RATE*3)
 #define BLOCK 960
+#define AUDIO_LEAD_100NS 3000000
 typedef struct{I64 tag; short l,r;} AudioFrame;
-typedef struct{void*client,*cap; WAVEFORMAT *mix; WAVEFORMAT format; AudioFrame*ring; int rate,channels,bits,validBits,block,isFloat; I64 next;} Mic;
+typedef struct{void*client,*cap; WAVEFORMAT *mix; WAVEFORMAT format; AudioFrame*ring; int rate,channels,bits,validBits,block,isFloat; I64 next,phase;U64 deviceEnd;int clockReady;} Mic;
 static HRESULT audio_open(Mic*m,int loop){
  HRESULT hr=0;void *enumerator=NULL,*device=NULL;memset(m,0,sizeof(*m));m->next=-1;
  HR(CoCreateInstance(&DEVENUM,NULL,23,&IENUM,&enumerator));
@@ -290,11 +305,11 @@ static HRESULT audio_open(Mic*m,int loop){
  HR(METHOD(device,3,HRESULT,const GUID*,DWORD,void*,void**)(device,&IAUDIO,23,NULL,&m->client));
  m->format.format=1;m->format.channels=2;m->format.sampleRate=RATE;m->format.avgBytes=RATE*4;m->format.blockAlign=4;m->format.bits=16;
  DWORD flags=(loop?0x20000:0);
- hr=METHOD(m->client,3,HRESULT,int,DWORD,I64,I64,const WAVEFORMAT*,const GUID*)(m->client,0,flags|0x88000000,500000,0,&m->format,NULL);
+ hr=METHOD(m->client,3,HRESULT,int,DWORD,I64,I64,const WAVEFORMAT*,const GUID*)(m->client,0,flags|0x88000000,5000000,0,&m->format,NULL);
  WAVEFORMAT*f=&m->format;
  if(FAIL(hr)){release(m->client);m->client=NULL;HR(METHOD(device,3,HRESULT,const GUID*,DWORD,void*,void**)(device,&IAUDIO,23,NULL,&m->client));
  HR(METHOD(m->client,8,HRESULT,WAVEFORMAT**)(m->client,&m->mix));f=m->mix;if(!f){hr=(HRESULT)0x80004005;goto end;}
- HR(METHOD(m->client,3,HRESULT,int,DWORD,I64,I64,const WAVEFORMAT*,const GUID*)(m->client,0,flags,500000,0,f,NULL));}
+ HR(METHOD(m->client,3,HRESULT,int,DWORD,I64,I64,const WAVEFORMAT*,const GUID*)(m->client,0,flags,5000000,0,f,NULL));}
  m->rate=f->sampleRate;m->channels=f->channels;m->bits=f->bits;m->validBits=m->bits;m->block=f->blockAlign;m->isFloat=f->format==3;
  if(f->format==0xfffe&&f->cbSize>=22){WAVEEXT*ex=(WAVEEXT*)f;m->isFloat=ex->subFormat.a==3;m->validBits=ex->validBits;}
  if(m->rate<8000||m->rate>384000||m->channels<1||m->channels>32||m->block<1||(m->bits!=8&&m->bits!=16&&m->bits!=24&&m->bits!=32)|| (m->isFloat&&m->bits!=32)){hr=(HRESULT)0x80070057;goto end;}
@@ -311,17 +326,33 @@ static int readpcm(const Mic*m,const BYTE*p){
  if(m->bits==24)return (short)((UINT)p[1]|((UINT)p[2]<<8));
  return (short)((UINT)p[2]|((UINT)p[3]<<8));
 }
+/* Anchor streams once to QPC. Place subsequent samples by device frame count,
+   since per-packet QPC jitter otherwise creates repeated gaps and overlaps. */
+static I64 packet_position(Mic*m,U64 device,I64 clock,int valid,UINT count,DWORD flags,I64*frames){
+ I64 pos=clock;
+ if(m->clockReady){
+ I64 delta=(I64)device-(I64)m->deviceEnd;
+ I64 drift=clock-m->next;
+ if(valid&&(drift>RATE/20||drift<-RATE/20)&&((flags&1)||delta!=0)){
+ pos=clock>m->next?clock:m->next;m->phase=0;
+ }else if(delta>0&&delta<=(I64)m->rate/2){
+ I64 step=delta*RATE+m->phase;pos=m->next+step/m->rate;m->phase=step%m->rate;
+ }else pos=m->next;
+ }
+ I64 len=(I64)count*RATE+m->phase;
+ *frames=len/m->rate;m->phase=len%m->rate;
+ m->next=pos+*frames;m->deviceEnd=device+count;m->clockReady=1;
+ return pos;
+}
 static HRESULT audio_poll(Mic*m,I64 start,I64 committed){
  if(!m->cap)return 0;HRESULT hr=0;UINT next=0;
  for(int packet=0;packet<80;packet++){
  hr=METHOD(m->cap,5,HRESULT,UINT*)(m->cap,&next);if(FAIL(hr)||!next)return hr;
  BYTE*p=NULL;UINT count=0;DWORD flags=0;U64 device=0,stamp=0;
  hr=METHOD(m->cap,3,HRESULT,BYTE**,UINT*,DWORD*,U64*,U64*)(m->cap,&p,&count,&flags,&device,&stamp);if(FAIL(hr))return hr;
- I64 pos=((I64)stamp-start)*RATE/10000000;
- if(!stamp||(flags&4)){pos=m->next>=0?m->next:((now100()-start)*RATE/10000000-(I64)count*RATE/m->rate);}
- I64 frames=((I64)count*RATE+m->rate/2)/m->rate;
- if(m->next>=0&&pos-m->next<96&&pos-m->next>-96)pos=m->next;
- m->next=pos+frames;
+ int valid=stamp&&!(flags&4);
+ I64 clock=valid?((I64)stamp-start)*RATE/10000000:((now100()-start)*RATE/10000000-(I64)count*RATE/m->rate);
+ I64 frames=0,pos=packet_position(m,device,clock,valid,count,flags,&frames);
  if(frames>RING)frames=RING;
  for(I64 j=0;j<frames;j++){
  I64 dest=pos+j;if(dest<committed||dest<0||dest>=committed+RING)continue;
@@ -338,7 +369,7 @@ static HRESULT audio_write(Encoder*e,Mic*m,Mic*n,I64 frame,UINT frames){
  for(UINT i=0;i<frames;i++){I64 ix=frame+i;int l=0,r=0;int both=m->ring&&n->ring;AudioFrame*f;
  if(m->ring){f=&m->ring[ix%RING];if(f->tag==ix+1){l=f->l;r=f->r;}}
  if(n->ring){f=&n->ring[ix%RING];if(f->tag==ix+1){l+=f->l;r+=f->r;}}
- if(both){l=l*3/4;r=r*3/4;} dst[2*i]=(short)clamp16(l);dst[2*i+1]=(short)clamp16(r);}
+ if(both){l/=2;r/=2;} dst[2*i]=(short)clamp16(l);dst[2*i+1]=(short)clamp16(r);}
  I64 t=frame*10000000/RATE;return sample_end(e,s,b,e->audio,frames*4,t,(frame+frames)*10000000/RATE-t);
 }
 
@@ -349,7 +380,7 @@ static HRESULT audio_write(Encoder*e,Mic*m,Mic*n,I64 frame,UINT frames){
 #define MSG_UPDATE_DONE (WM_APP+4)
 typedef struct{int w,h,fps,audio,hw,cursor,bps;WCHAR path[MAXPATH];} Settings;
 static Settings config;
-static HWND mainwin,status,metrics,recBtn,stopBtn,updateBtn,openBtn;
+static HWND mainwin,status,metrics,recBtn,stopBtn,updateBtn,openBtn,creditFooter,versionFooter;
 static HWND fpsSelect,resSelect,audioSelect,qualitySelect,hwCheck,cursorCheck,minCheck;
 static HFONT font,titleFont,subFont,metricFont;
 static HBRUSH white,headerBrush,greenBrush,baseBrush;
@@ -375,28 +406,41 @@ static DWORD record_worker(void*unused){
  if(system.client){hr=METHOD(system.client,10,HRESULT)(system.client);if(FAIL(hr)){signal_error(W("Falha ao iniciar áudio do sistema"),hr);goto finish;}}
  if(mic.client){hr=METHOD(mic.client,10,HRESULT)(mic.client);if(FAIL(hr)){signal_error(W("Falha ao iniciar microfone"),hr);goto finish;}}
  if(timeBeginPeriod(1)==0)period=1;
- I64 start=now100(),vindex=0,aindex=0,lastMeter=0;
+ I64 start=now100(),vindex=0,aindex=0,lastMeter=0,prevTime=0;
+ void *prevSample=NULL,*prevBuffer=NULL;
  int nMeter=0;frames_written=frames_dropped=real_fps_x10=0;PostMessageW(mainwin,MSG_RECORDING,0,0);
  DWORD videoBytes=(DWORD)(config.w*config.h*3/2);
  while(!stop_request){
  I64 elapsed=now100()-start;
  if(config.audio){hr=audio_poll(&system,start,aindex);if(!FAIL(hr))hr=audio_poll(&mic,start,aindex);if(FAIL(hr)){signal_error(W("O dispositivo de áudio foi desconectado ou ficou indisponível"),hr);break;}
- I64 ready=(elapsed-1200000)*RATE/10000000;while(aindex+BLOCK<=ready){hr=audio_write(&enc,&system,&mic,aindex,BLOCK);if(FAIL(hr))break;aindex+=BLOCK;}if(FAIL(hr)){signal_error(W("Falha ao gravar a faixa de áudio"),hr);break;}}
+ I64 ready=(elapsed-AUDIO_LEAD_100NS)*RATE/10000000;while(aindex+BLOCK<=ready){hr=audio_write(&enc,&system,&mic,aindex,BLOCK);if(FAIL(hr))break;aindex+=BLOCK;}if(FAIL(hr)){signal_error(W("Falha ao gravar a faixa de áudio"),hr);break;}}
  I64 due=elapsed*config.fps/10000000;
  if(due>=vindex){if(due>vindex){frames_dropped+=(LONG)(due-vindex);vindex=due;}
+ I64 t=vindex*10000000/config.fps;
+ if(prevSample){
+ hr=sample_end(&enc,prevSample,prevBuffer,enc.video,videoBytes,prevTime,t-prevTime);
+ prevSample=prevBuffer=NULL;
+ if(FAIL(hr)){signal_error(W("Falha ao gravar o vídeo. Tente 30 FPS ou resolução menor."),hr);break;}
+ written++;frames_written=written;
+ }else if(!written)t=0;
  if(!capture_frame(&cap,config.cursor)){signal_error(W("Falha na captura da tela"),(HRESULT)0x80004005);break;}
  void*s,*b;BYTE*p;hr=sample_begin(&s,&b,&p,videoBytes);if(FAIL(hr)){signal_error(W("Falha de memória no vídeo"),hr);break;}
  nv12(p,cap.bits,config.w,config.h);
- I64 t=vindex*10000000/config.fps,d=(vindex+1)*10000000/config.fps-t;
- hr=sample_end(&enc,s,b,enc.video,videoBytes,t,d);if(FAIL(hr)){signal_error(W("Falha ao gravar o vídeo. Tente 30 FPS ou resolução menor."),hr);break;}
- written++;frames_written=written;nMeter++;vindex++;
+ prevSample=s;prevBuffer=b;prevTime=t;nMeter++;vindex++;
  }
  if(elapsed-lastMeter>=10000000){real_fps_x10=(LONG)((I64)nMeter*100000000/(elapsed-lastMeter));nMeter=0;lastMeter=elapsed;}
  I64 nextTime=vindex*10000000/config.fps;I64 wait=(nextTime-(now100()-start))/10000;
  if(wait>0){if(config.audio&&wait>5)wait=5;Sleep((DWORD)wait);}else Sleep(1);
  }
- if(config.audio&&written&&!record_hr){
- I64 end=now100()-start;audio_poll(&system,start,aindex);audio_poll(&mic,start,aindex);I64 ready=end*RATE/10000000;
+ I64 end=now100()-start;
+ if(prevSample){
+ I64 minEnd=vindex*10000000/config.fps;
+ if(end<minEnd)end=minEnd;
+ hr=sample_end(&enc,prevSample,prevBuffer,enc.video,videoBytes,prevTime,end-prevTime);
+ if(FAIL(hr)&&!record_hr)signal_error(W("Falha ao finalizar vídeo"),hr);
+ if(!FAIL(hr)){written++;frames_written=written;}
+ }
+ if(config.audio&&written&&!record_hr){audio_poll(&system,start,aindex);audio_poll(&mic,start,aindex);I64 ready=end*RATE/10000000;
  if(ready-aindex>RATE*3)ready=aindex+RATE*3;
  while(aindex<ready){UINT count=(UINT)(ready-aindex);if(count>BLOCK)count=BLOCK;hr=audio_write(&enc,&system,&mic,aindex,count);if(FAIL(hr)){signal_error(W("Falha ao finalizar áudio"),hr);break;}aindex+=count;}
  }
@@ -574,8 +618,7 @@ static void start_record(void){
  if(active||downloading||!mediaInit)return;
  int sw=GetSystemMetrics(0),sh=GetSystemMetrics(1);if(sw<2||sh<2){MessageBoxW(mainwin,W("Resolução de tela inválida."),W("ZeusRecorder"),0x30);return;}
  int targets[]={360,480,720,1080,0};int index=choice(resSelect);int target=targets[index>=0&&index<5?index:1];
- config.h=target?target:sh;config.h&=~1;config.w=((int)((I64)sw*config.h/sh))&~1;
- if(target==1080){config.w=1920;config.h=1080;}
+ config.h=target&&target<sh?target:sh;config.h&=~1;config.w=((int)((I64)sw*config.h/sh))&~1;
  if(config.w>3840){config.w=3840;config.h=((int)((I64)sh*config.w/sw))&~1;}
  config.fps=choice(fpsSelect)==1?60:30;config.audio=choice(audioSelect);config.hw=checked(hwCheck);config.cursor=checked(cursorCheck);
  int q=choice(qualitySelect);I64 bps=(I64)config.w*config.h*config.fps*(q==0?6:q==1?11:18)/100;
@@ -613,7 +656,7 @@ static void init_controls(void){
  const WCHAR*a[]={W("Sem áudio"),W("Áudio do sistema"),W("Microfone"),W("Sistema + microfone")};
  const WCHAR*q[]={W("Compacta"),W("Equilibrada"),W("Alta")};
  label(W("Taxa de quadros"),24,96,220,22);label(W("Resolução"),266,96,226,22);
- fpsSelect=combo(ID_FPS,24,122,230,f,ARR(f),0);resSelect=combo(ID_RES,266,122,230,r,ARR(r),3);
+ fpsSelect=combo(ID_FPS,24,122,230,f,ARR(f),0);resSelect=combo(ID_RES,266,122,230,r,ARR(r),1);
  label(W("Fonte de áudio"),24,168,230,22);label(W("Qualidade MP4"),266,168,230,22);
  audioSelect=combo(ID_AUDIO,24,194,230,a,ARR(a),1);qualitySelect=combo(ID_QUALITY,266,194,230,q,ARR(q),0);
  hwCheck=check(ID_HW,W("Preferir aceleração por hardware"),24,239,465,1);
@@ -625,14 +668,15 @@ static void init_controls(void){
  stopBtn=control(W("BUTTON"),W("Parar"),WS_TABSTOP,266,409,230,42,ID_STOP,font);
  openBtn=control(W("BUTTON"),W("Abrir pasta do vídeo"),WS_TABSTOP,24,469,230,34,ID_OPEN,font);
  updateBtn=control(W("BUTTON"),W("Verificar atualizações"),WS_TABSTOP,266,469,230,34,ID_UPDATE,font);
- control(W("STATIC"),W("Windows 10/11  •  MP4 H.264/AAC  •  Tela principal"),0,24,517,472,23,0,subFont);
+ creditFooter=control(W("STATIC"),W("Criado por: Adonias Nascimento"),0,24,512,472,18,0,subFont);
+ versionFooter=control(W("STATIC"),W("Versão ") VERSION,0,24,530,472,18,0,subFont);
  controls_busy(0);
 }
 static void paint(HWND hwnd){
  PAINTSTRUCT ps;HDC dc=BeginPaint(hwnd,&ps);RECT b={0,0,520,550},h={0,0,520,78},card={12,309,508,401},line={24,300,496,301},accent={20,19,25,57};
  FillRect(dc,&b,baseBrush);FillRect(dc,&h,headerBrush);FillRect(dc,&accent,greenBrush);FillRect(dc,&card,white);FillRect(dc,&line,white);
  SetBkMode(dc,1);SetTextColor(dc,RGB(255,255,255));SelectObject(dc,titleFont);RECT title={36,10,500,45};DrawTextW(dc,W("ZeusRecorder"),-1,&title,0);
- SetTextColor(dc,RGB(173,192,213));SelectObject(dc,subFont);RECT sub={37,47,502,68};DrawTextW(dc,W("Gravador de tela leve • v") VERSION,-1,&sub,0);
+ SetTextColor(dc,RGB(173,192,213));SelectObject(dc,subFont);RECT sub={37,47,502,68};DrawTextW(dc,W("Gravador de tela leve"),-1,&sub,0);
  EndPaint(hwnd,&ps);
 }
 static LRESULT wndproc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
@@ -668,7 +712,7 @@ void entry(void){
  HWND hwnd=CreateWindowExW(0,wc.klass,W("ZeusRecorder"),0x00ca0000U,0x80000000,0x80000000,536,590,NULL,NULL,instance,NULL);
  if(!hwnd){startup_error("CreateWindowExW");EXIT(12);}
  ShowWindow(hwnd,1);UpdateWindow(hwnd);
- if(!status||!recBtn||!stopBtn||!fpsSelect||!resSelect||!audioSelect||!updateBtn){
+ if(!status||!recBtn||!stopBtn||!fpsSelect||!resSelect||!audioSelect||!updateBtn||!creditFooter||!versionFooter){
    startup_error("Falha ao criar controles da janela");EXIT(13);
  }
  if(probe){DestroyWindow(hwnd);EXIT(0);}
@@ -679,3 +723,4 @@ void entry(void){
 #ifdef _WIN32
 int main(void){entry();return 0;}
 #endif
+
