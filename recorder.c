@@ -10,7 +10,7 @@ typedef const WCHAR *LPCWSTR;
 #define FALSE 0
 #define FAIL(x) ((HRESULT)(x)<0)
 #define W(x) L##x
-#define VERSION W("1.0.7")
+#define VERSION W("1.0.8")
 #define REPO W("Adonias864/ZeusRecorder")
 #define MAXPATH 1024
 #define ARR(a) (sizeof(a)/sizeof((a)[0]))
@@ -431,6 +431,11 @@ static volatile LONG active,stop_request,checking,downloading;
 static volatile LONG frames_written,frames_dropped;
 static volatile LONG real_fps_x10;
 static int closing,mediaInit;
+static HWND countdownWindow;
+static const WCHAR countdownClass[]=W("ZeusRecorderCountdown");
+static int countdownPhase,countdownDigit,countdownMinimized,pickingDestination;
+static U64 countdownUntil;
+static HFONT countdownFont;
 static U64 rec_clock;
 static WCHAR errorText[256], lastFile[MAXPATH], updStatus[256];
 static HRESULT record_hr;
@@ -647,6 +652,11 @@ static int updater_mode(void){
 #define ID_CAP_MIN 113
 #define ID_CAP_CLOSE 114
 #define CAP_H 32
+#define COUNT_TIMER 2
+#define COUNT_MS 3000
+#define COUNT_SETTLE_MS 100
+#define COUNT_W 258
+#define COUNT_H 144
 #define CAP_W 46
 #define UI_W 520
 #define RGB(r,g,b) ((DWORD)(r)|((DWORD)(g)<<8)|((DWORD)(b)<<16))
@@ -803,8 +813,103 @@ static int select_output(void){
  OPENFILENAME o;memset(&o,0,sizeof(o));o.size=sizeof(o);o.owner=mainwin;o.filter=W("Vídeo MP4 (*.mp4)\0*.mp4\0\0");o.filterIndex=1;o.file=config.path;o.maxFile=MAXPATH;o.initialDir=folder[0]?folder:NULL;o.title=W("Salvar gravação");o.flags=0x80000|0x800|2|4;o.defExt=W("mp4");
  return GetSaveFileNameW(&o);
 }
+static void cancel_countdown(int restore);
+static void rounded(HDC dc,RECT r,int curve,HBRUSH brush);
+static int displayed_count(U64 until,U64 now){
+ if(now>=until)return 0;
+ U64 sec=(until-now+999)/1000;
+ return sec>3?3:(int)sec;
+}
+static LRESULT countdown_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
+ if(msg==WM_PAINT){
+  PAINTSTRUCT ps;HDC dc=BeginPaint(hwnd,&ps);RECT frame={0,0,COUNT_W,COUNT_H};
+  FillRect(dc,&frame,outlineBrush);
+  rounded(dc,(RECT){1,1,COUNT_W-1,COUNT_H-1},20,headerBrush);
+  SetBkMode(dc,1);SelectObject(dc,tagFont);SetTextColor(dc,RGB(220,191,141));
+  RECT head={5,11,COUNT_W-5,30};
+  DrawTextW(dc,W("A GRAVAÇÃO COMEÇA EM"),-1,&head,0x25);
+  WCHAR number[2]={(WCHAR)('0'+countdownDigit),0};
+  SelectObject(dc,countdownFont);SetTextColor(dc,RGB(249,244,233));
+  RECT center={0,31,COUNT_W,104};DrawTextW(dc,number,1,&center,0x25);
+  SelectObject(dc,subFont);SetTextColor(dc,RGB(180,193,214));
+  RECT foot={0,111,COUNT_W,132};DrawTextW(dc,W("Clique para cancelar · Ctrl+Shift+F9"),-1,&foot,0x25);
+  EndPaint(hwnd,&ps);return 0;
+ }
+ if(msg==WM_LBUTTONUP||msg==WM_CLOSE||msg==WM_DISPLAYCHANGE){cancel_countdown(1);return 0;}
+ return DefWindowProcW(hwnd,msg,wp,lp);
+}
+static int cue_origin(int lo,int span,int screen,int overlay){
+ int p=lo+(span-overlay)/2;
+ if(screen<overlay)return 0;
+ return bound_pos(p,screen-overlay);
+}
+static int begin_countdown(int minimize){
+ Area a=config.source;
+ int x=cue_origin(a.x,a.w,a.screen_w,COUNT_W),y=cue_origin(a.y,a.h,a.screen_h,COUNT_H);
+ countdownWindow=CreateWindowExW(0x08000088U,countdownClass,W("Contagem antes da gravação"),
+   0x80000000U,x,y,COUNT_W,COUNT_H,NULL,NULL,instance,NULL);
+ if(!countdownWindow)return 0;
+ HANDLE clip=CreateRoundRectRgn(0,0,COUNT_W+1,COUNT_H+1,23,23);
+ if(clip&&!SetWindowRgn(countdownWindow,clip,FALSE))DeleteObject(clip);
+ if(!SetTimer(mainwin,COUNT_TIMER,31,NULL)){DestroyWindow(countdownWindow);countdownWindow=NULL;return 0;}
+ countdownPhase=1;countdownDigit=3;countdownMinimized=minimize&&!IsIconic(mainwin);
+ controls_busy(1);SetWindowTextW(stopBtn,W("Cancelar contagem"));update_status(W("Aguardando contagem para gravar…"));
+ if(countdownMinimized)ShowWindow(mainwin,6);
+ ShowWindow(countdownWindow,4);UpdateWindow(countdownWindow);
+ /* Measure three seconds from the displayed cue, not from the Save dialog. */
+ countdownUntil=GetTickCount64()+COUNT_MS;
+ return 1;
+}
+static void dismiss_cue(void){
+ HWND old=countdownWindow;countdownWindow=NULL;
+ if(old){ShowWindow(old,0);DestroyWindow(old);}
+}
+static void cancel_countdown(int restore){
+ if(!countdownPhase)return;
+ countdownPhase=0;KillTimer(mainwin,COUNT_TIMER);dismiss_cue();
+ controls_busy(0);SetWindowTextW(stopBtn,W("Parar"));update_status(W("Contagem cancelada. Nenhuma gravação foi iniciada."));
+ if(restore&&countdownMinimized)ShowWindow(mainwin,9);
+ countdownMinimized=0;
+}
+static void begin_capture_worker(void){
+ InterlockedExchange(&stop_request,0);InterlockedExchange(&active,1);controls_busy(1);
+ update_status(W("Preparando gravação..."));SetWindowTextW(metrics,W("00:00  |  Iniciando"));
+ HANDLE thread=CreateThread(NULL,0,record_worker,NULL,0,NULL);
+ if(thread)CloseHandle(thread);else{InterlockedExchange(&active,0);controls_busy(0);ShowWindow(mainwin,9);update_status(W("Não foi possível criar a gravação."));}
+}
+static void tick_countdown(U64 now){
+ if(countdownPhase==1){
+  int next=displayed_count(countdownUntil,now);
+  if(!next){
+   dismiss_cue();
+   countdownPhase=2;countdownUntil=GetTickCount64()+COUNT_SETTLE_MS;
+  }else if(next!=countdownDigit){countdownDigit=next;InvalidateRect(countdownWindow,NULL,FALSE);}
+  return;
+ }
+ if(countdownPhase==2&&now>=countdownUntil){
+  /* The cue has already been destroyed. Let DWM present the clean frame before starting video or audio. */
+  HMODULE dwm=LOAD(W("dwmapi.dll"));
+  typedef HRESULT (*flush_fn)(void);
+  flush_fn flush=dwm?(flush_fn)GET(dwm,"DwmFlush"):NULL;if(flush)flush();
+  countdownPhase=0;countdownMinimized=0;KillTimer(mainwin,COUNT_TIMER);SetWindowTextW(stopBtn,W("Parar"));
+  begin_capture_worker();
+ }
+}
+static int countdown_probe(void){
+ int sw=GetSystemMetrics(0),sh=GetSystemMetrics(1);
+ if(sw<COUNT_W||sh<COUNT_H)return 0;
+ config.source=(Area){0,0,sw,sh,sw,sh};
+ if(displayed_count(3000,0)!=3||displayed_count(3000,1000)!=2||displayed_count(3000,2000)!=1||displayed_count(3000,3000)!=0)return 0;
+ if(!begin_countdown(0)||countdownPhase!=1||active||!countdownWindow)return 0;
+ U64 until=countdownUntil;
+ tick_countdown(until-2000);if(countdownDigit!=2||active)return 0;
+ tick_countdown(until-1000);if(countdownDigit!=1||active)return 0;
+ tick_countdown(until);if(countdownWindow||countdownPhase!=2||active)return 0;
+ tick_countdown(countdownUntil-1);if(active||countdownPhase!=2)return 0;
+ cancel_countdown(0);return !countdownPhase&&!countdownWindow&&!active;
+}
 static void start_record(void){
- if(active||downloading||picker||!mediaInit)return;
+ if(active||countdownPhase||pickingDestination||downloading||picker||!mediaInit)return;
  int sw=GetSystemMetrics(0),sh=GetSystemMetrics(1);if(sw<2||sh<2){MessageBoxW(mainwin,W("Resolução de tela inválida."),W("ZeusRecorder"),0x30);return;}
  if(selected_area.w&&!screen_matches(selected_area)){update_status(W("A resolução da tela mudou. Selecione a área novamente."));return;}
  config.source=selected_area.w?selected_area:(Area){0,0,sw,sh,sw,sh};
@@ -817,23 +922,21 @@ static void start_record(void){
  config.fps=choice(fpsSelect)==1?60:30;config.audio=choice(audioSelect);config.hw=checked(hwCheck);config.cursor=checked(cursorCheck);
  int q=choice(qualitySelect);I64 bps=(I64)config.w*config.h*config.fps*(q==0?6:q==1?11:18)/100;
  if(bps<400000)bps=400000;if(bps>24000000)bps=24000000;config.bps=(int)bps;
- if(!select_output())return;
- if(selected_area.w||checked(minCheck))ShowWindow(mainwin,6);
- InterlockedExchange(&stop_request,0);InterlockedExchange(&active,1);controls_busy(1);update_status(W("Preparando gravação..."));SetWindowTextW(metrics,W("00:00  |  Iniciando"));
- HANDLE thread=CreateThread(NULL,0,record_worker,NULL,0,NULL);
- if(thread)CloseHandle(thread);else{InterlockedExchange(&active,0);controls_busy(0);update_status(W("Não foi possível criar a gravação."));}
+ pickingDestination=1;int accepted=select_output();pickingDestination=0;
+ if(!accepted){controls_busy(0);return;}
+ if(!begin_countdown(selected_area.w||checked(minCheck))){controls_busy(0);update_status(W("Não foi possível exibir a contagem. A gravação não começou."));}
 }
-static void stop_record(void){if(!active)return;InterlockedExchange(&stop_request,1);EnableWindow(stopBtn,FALSE);update_status(W("Finalizando o arquivo MP4. Aguarde..."));}
+static void stop_record(void){if(countdownPhase){cancel_countdown(1);return;}if(!active)return;InterlockedExchange(&stop_request,1);EnableWindow(stopBtn,FALSE);update_status(W("Finalizando o arquivo MP4. Aguarde..."));}
 static void show_folder(void){
  if(!lastFile[0])return;WCHAR args[MAXPATH+20]=W("/select,");wcat(args,W("\""),ARR(args));wcat(args,lastFile,ARR(args));wcat(args,W("\""),ARR(args));ShellExecuteW(mainwin,W("open"),W("explorer.exe"),args,NULL,1);
 }
 static void check_update(int manual){
- if(checking||active)return;
+ if(checking||active||countdownPhase||pickingDestination)return;
  InterlockedExchange(&checking,1);EnableWindow(updateBtn,FALSE);if(manual)update_status(W("Consultando GitHub..."));
  HANDLE t=CreateThread(NULL,0,check_worker,manual?(void*)1:NULL,0,NULL);if(t)CloseHandle(t);else{InterlockedExchange(&checking,0);EnableWindow(updateBtn,TRUE);}
 }
 static void download_update(void){
- if(active||checking||!update_available)return;
+ if(active||countdownPhase||pickingDestination||checking||!update_available)return;
  WCHAR msg[160]=W("Baixar e instalar a versão ");wcat(msg,latest,ARR(msg));wcat(msg,W(" diretamente do GitHub? O ZeusRecorder será reiniciado."),ARR(msg));
  if(MessageBoxW(mainwin,msg,W("Atualização do ZeusRecorder"),0x24)!=6)return;
  InterlockedExchange(&checking,1);InterlockedExchange(&downloading,1);EnableWindow(updateBtn,FALSE);EnableWindow(recBtn,FALSE);update_status(W("Baixando atualização e conferindo SHA-256..."));
@@ -1530,6 +1633,7 @@ static void init_controls(void){
  titleFont=CreateFontW(-33,0,0,0,700,0,0,0,1,0,0,5,0,W("Segoe UI"));
  subFont=CreateFontW(-14,0,0,0,400,0,0,0,1,0,0,5,0,W("Segoe UI"));
  metricFont=CreateFontW(-20,0,0,0,600,0,0,0,1,0,0,5,0,W("Segoe UI"));
+ countdownFont=CreateFontW(-65,0,0,0,700,0,0,0,1,0,0,5,0,W("Segoe UI"));
  tagFont=CreateFontW(-12,0,0,0,700,0,0,0,1,0,0,5,0,W("Segoe UI"));
  buttonFont=CreateFontW(-15,0,0,0,600,0,0,0,1,0,0,5,0,W("Segoe UI"));
  white=CreateSolidBrush(RGB(25,32,44));headerBrush=CreateSolidBrush(RGB(22,30,48));greenBrush=CreateSolidBrush(RGB(21,148,100));baseBrush=CreateSolidBrush(RGB(17,21,30));
@@ -1619,17 +1723,18 @@ static LRESULT wndproc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
  case ID_FPS:case ID_RES:case ID_AUDIO:case ID_QUALITY:choose_value(wp&0xffff);break;
  case ID_HW:case ID_CURSOR:case ID_MIN:toggle_value(wp&0xffff);break;
 case ID_RECORD:start_record();break;case ID_STOP:stop_record();break;case ID_OPEN:show_folder();break;case ID_PICK_AREA:open_picker();break;case ID_FULL_SCREEN:full_screen();break;case ID_UPDATE:if(update_available)download_update();else check_update(1);break;}return 0;
- case WM_HOTKEY:if(active)stop_record();else start_record();return 0;
- case WM_TIMER:if(active&&rec_clock){WCHAR s[128]=W("");U64 sec=(GetTickCount64()-rec_clock)/1000;num(s,sec/60,2,ARR(s));wcat(s,W(":"),ARR(s));num(s,sec%60,2,ARR(s));wcat(s,W("  |  "),ARR(s));num(s,real_fps_x10/10,1,ARR(s));wcat(s,W(" FPS  |  "),ARR(s));num(s,frames_dropped,1,ARR(s));wcat(s,W(" perdidos"),ARR(s));SetWindowTextW(metrics,s);}return 0;
+ case WM_HOTKEY:if(active||countdownPhase)stop_record();else start_record();return 0;
+ case WM_KEYDOWN:if(wp==27&&countdownPhase){cancel_countdown(1);return 0;}break;
+ case WM_TIMER:if(wp==COUNT_TIMER){tick_countdown(GetTickCount64());return 0;}if(active&&rec_clock){WCHAR s[128]=W("");U64 sec=(GetTickCount64()-rec_clock)/1000;num(s,sec/60,2,ARR(s));wcat(s,W(":"),ARR(s));num(s,sec%60,2,ARR(s));wcat(s,W("  |  "),ARR(s));num(s,real_fps_x10/10,1,ARR(s));wcat(s,W(" FPS  |  "),ARR(s));num(s,frames_dropped,1,ARR(s));wcat(s,W(" perdidos"),ARR(s));SetWindowTextW(metrics,s);}return 0;
  case MSG_RECORDING:rec_clock=GetTickCount64();if(!stop_request)update_status(W("● Gravação em andamento"));return 0;
  case MSG_DONE:InterlockedExchange(&active,0);rec_clock=0;controls_busy(0);ShowWindow(hwnd,9);
  if(record_hr){WCHAR txt[420];wcopy(txt,errorText,ARR(txt));wcat(txt,W("\nCódigo: 0x"),ARR(txt));hexcode(txt,(DWORD)record_hr,ARR(txt));if(wp)wcat(txt,W("\nO arquivo poderá estar incompleto."),ARR(txt));update_status(W("Gravação encerrada com erro."));MessageBoxW(hwnd,txt,W("ZeusRecorder"),0x30);}
  else if(wp){update_status(W("✓ Gravação salva com sucesso!"));}else update_status(W("Gravação cancelada."));if(closing)DestroyWindow(hwnd);return 0;
- case MSG_UPDATE:InterlockedExchange(&checking,0);EnableWindow(updateBtn,!active);if(update_available){SetWindowTextW(updateBtn,W("Atualizar ZeusRecorder"));if(!active)update_status(updStatus);}else if(wp&&!active)update_status(updStatus);
- if(wp&&!active&&!update_available)MessageBoxW(hwnd,updStatus,W("Atualizações"),0x40);return 0;
+ case MSG_UPDATE:InterlockedExchange(&checking,0);EnableWindow(updateBtn,!active&&!countdownPhase&&!pickingDestination);if(update_available){SetWindowTextW(updateBtn,W("Atualizar ZeusRecorder"));if(!active&&!countdownPhase&&!pickingDestination)update_status(updStatus);}else if(wp&&!active&&!countdownPhase&&!pickingDestination)update_status(updStatus);
+ if(wp&&!active&&!countdownPhase&&!pickingDestination&&!update_available)MessageBoxW(hwnd,updStatus,W("Atualizações"),0x40);return 0;
  case MSG_UPDATE_DONE:InterlockedExchange(&checking,0);InterlockedExchange(&downloading,0);controls_busy(0);if(wp){update_status(W("Instalando atualização..."));if(apply_update()){DestroyWindow(hwnd);return 0;}update_status(W("Não foi possível iniciar o atualizador."));}else{update_status(updStatus);MessageBoxW(hwnd,updStatus,W("Atualização"),0x30);}return 0;
- case WM_CLOSE:if(picker)close_picker(picker);if(active){if(MessageBoxW(hwnd,W("Parar e salvar a gravação antes de fechar?"),W("ZeusRecorder"),0x24)==6){closing=1;stop_record();}return 0;}if(checking){MessageBoxW(hwnd,W("Aguarde a verificação ou o download da atualização."),W("ZeusRecorder"),0x40);return 0;}DestroyWindow(hwnd);return 0;
- case WM_DESTROY:freep(hero_pixels);hero_pixels=NULL;KillTimer(hwnd,1);UnregisterHotKey(hwnd,1);PostQuitMessage(0);return 0;
+ case WM_CLOSE:if(countdownPhase)cancel_countdown(0);if(picker)close_picker(picker);if(active){if(MessageBoxW(hwnd,W("Parar e salvar a gravação antes de fechar?"),W("ZeusRecorder"),0x24)==6){closing=1;stop_record();}return 0;}if(checking){MessageBoxW(hwnd,W("Aguarde a verificação ou o download da atualização."),W("ZeusRecorder"),0x40);return 0;}DestroyWindow(hwnd);return 0;
+ case WM_DESTROY:KillTimer(hwnd,COUNT_TIMER);dismiss_cue();if(countdownFont)DeleteObject(countdownFont);freep(hero_pixels);hero_pixels=NULL;KillTimer(hwnd,1);UnregisterHotKey(hwnd,1);PostQuitMessage(0);return 0;
  }
  return DefWindowProcW(hwnd,msg,wp,lp);
 }
@@ -1646,6 +1751,8 @@ void entry(void){
  WNDCLASSEX area_wc=wc;area_wc.proc=area_proc;area_wc.cursor=LoadCursorW(NULL,(LPCWSTR)32515);
  area_wc.klass=pickerClass;area_wc.icon=NULL;
  if(!RegisterClassExW(&area_wc)){startup_error("RegisterClassExW / Area");EXIT(11);}
+ WNDCLASSEX count_wc=wc;count_wc.proc=countdown_proc;count_wc.klass=countdownClass;count_wc.icon=NULL;
+ if(!RegisterClassExW(&count_wc)){startup_error("RegisterClassExW / Countdown");EXIT(11);}
  HWND hwnd=CreateWindowExW(0,wc.klass,W("ZeusRecorder"),0x00ca0000U,0x80000000,0x80000000,UI_W,615+CAP_H,NULL,NULL,instance,NULL);
  if(!hwnd){startup_error("CreateWindowExW");EXIT(12);}
  round_window(hwnd);ShowWindow(hwnd,1);UpdateWindow(hwnd);
@@ -1661,7 +1768,7 @@ void entry(void){
  ok=ok&&!pick_choice(&fields[ID_RES-ID_FPS],9)&&choice(resSelect)==3;
  pick_choice(&fields[ID_RES-ID_FPS],1);
  SendMessageW(hwnd,WM_COMMAND,ID_CURSOR,(LPARAM)cursorCheck);ok=ok&&!checked(cursorCheck);
- SendMessageW(hwnd,WM_COMMAND,ID_CURSOR,(LPARAM)cursorCheck);ok=ok&&checked(cursorCheck)&&picker_probe();if(picker)close_picker(picker);DestroyWindow(hwnd);EXIT(ok?0:14);}
+ SendMessageW(hwnd,WM_COMMAND,ID_CURSOR,(LPARAM)cursorCheck);ok=ok&&checked(cursorCheck)&&picker_probe()&&countdown_probe();if(picker)close_picker(picker);DestroyWindow(hwnd);EXIT(ok?0:14);}
  if(!mediaInit){update_status(W("Media Foundation indisponível. Confira o Media Feature Pack."));EnableWindow(recBtn,FALSE);}
  check_update(0);MSG msg;while(GetMessageW(&msg,NULL,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}EXIT(0);
 }
